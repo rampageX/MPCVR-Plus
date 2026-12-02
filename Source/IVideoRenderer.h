@@ -154,10 +154,11 @@ constexpr inline auto DLSSNR_SKIN_MIN  = -100;
 constexpr inline auto DLSSNR_STAB_MIN  = 0;
 constexpr inline auto DLSSNR_STAB_MAX  = 100;
 constexpr inline auto DLSSNR_STAB_DEF  = 100;
-// What the picture is divided by for the stabilizer's NVIDIA Optical Flow: 4, 3, 2,
-// or 1 for the working size itself. Auto takes 1, 2 or 4 from the working height for
-// about 540 lines, as the stabilizer always did: 960x540 for a 1080p film, and for a
-// 4K one at its own size.
+// What the film's picture is divided by for NVIDIA Optical Flow, the motion measured once a
+// picture for everything that takes it (DLSS 5 NR, DLSS SR, the DLAA after scaling, EchoFG):
+// 4, 3, 2, or 1 for the picture itself. Auto: what each of those that run was measured with,
+// the finest of them -- about 540 lines of its own picture, DLSS 5 NR's working one. It
+// used to be DLSS 5 NR's own, on its working picture; the saved value means the film's now.
 constexpr inline auto DLSSNR_FLOW_AUTO = 0;
 constexpr inline auto DLSSNR_FLOW_MAX  = 4;
 constexpr inline auto DLSSNR_FLOW_DEF  = DLSSNR_FLOW_AUTO;
@@ -234,6 +235,54 @@ enum : int {
     CADENCE_SLIPS_OnCut,
     CADENCE_SLIPS_OnCutOrMade,
     CADENCE_SLIPS_COUNT
+};
+
+// The frame generation (Settings_t::iFrameGen): who makes the pictures shown between two
+// drawn ones. Auto: NVIDIA VFG where its runtime is installed and the GPU takes it, EchoFG
+// elsewhere; NVIDIA VFG alone, none where it cannot run; EchoFG, on any card. Appended only.
+enum : int {
+    FRAMEGEN_Off = 0,
+    FRAMEGEN_Auto,
+    FRAMEGEN_Vfg,
+    FRAMEGEN_EchoFG,
+    FRAMEGEN_COUNT
+};
+// The pictures a second asked for (Settings_t::iFrameGenTarget): the screen is put in that rate
+// while a film plays, and every refresh has its picture. FRAMEGEN_TARGET_Screen: the rate the
+// screen is in, left alone.
+constexpr inline auto FRAMEGEN_TARGET_Screen = 0;
+constexpr inline auto FRAMEGEN_TARGET_MIN = 24;
+constexpr inline auto FRAMEGEN_TARGET_MAX = 240;
+// NVIDIA VFG's model (Settings_t::iFrameGenVfgQuality), as its SDK numbers them. Against the
+// pictures truly between two of a film at 1080p, on the RTX 4060 (tools/dlssnr_probe/FG_BENCH.md):
+// low 38.44 dB for 1.1 ms of GPU a picture, medium 38.85 for 4.4 ms, high 38.93 for 31.6 ms.
+// Appended only.
+enum : int {
+    FRAMEGEN_VFG_Low = 0,
+    FRAMEGEN_VFG_Medium,
+    FRAMEGEN_VFG_High,
+    FRAMEGEN_VFG_COUNT
+};
+
+// The motion vectors DLSS is given -- DLSS 5 NR's network, DLSS Super Resolution and the
+// DLAA after scaling (Settings_t::iMotionDlss): NVIDIA Optical Flow cleaned (each block drawn
+// to the picture's global motion within its noise, the moving ones steadied), or as it comes.
+// Appended only.
+enum : int {
+    MOTION_DLSS_Cleaned = 0,
+    MOTION_DLSS_Raw,
+    MOTION_DLSS_COUNT
+};
+// What EchoFG's pictures stand on, the frame generation's and the cadence slips' alike
+// (Settings_t::iMotionMade). Auto: Optical Flow as it comes where it runs, EchoStorm's own
+// estimate elsewhere -- the best measured on a film at every size (harness --tfgmotion
+// --fgvariants). NVIDIA VFG measures its own and takes none of these. Appended only.
+enum : int {
+    MOTION_MADE_Auto = 0,
+    MOTION_MADE_OpticalFlow,
+    MOTION_MADE_Cleaned,
+    MOTION_MADE_EchoStorm,
+    MOTION_MADE_COUNT
 };
 
 // The picture delay, in milliseconds. Later is what a slow sound asks for; earlier is
@@ -354,9 +403,9 @@ struct Settings_t {
 	// the size itself. On the DLSS 5 page, so CopyDlssSettings carries it.
 	int  iDlssNRWorkingScale;
 
-	// What the working picture is divided by for the stabilizer's Optical Flow,
-	// DLSSNR_FLOW_*, 0 being Auto and DLSSNR_FLOW_TWO_THIRDS 1.5. DLSS Super
-	// Resolution keeps its own Auto.
+	// What the film's picture is divided by for Optical Flow, for everything that takes its
+	// motion, DLSSNR_FLOW_*, 0 being Auto and DLSSNR_FLOW_TWO_THIRDS 1.5. On the frame
+	// generation's tab, with iMotionDlss and iMotionMade; its name is its first home's.
 	int  iDlssNRFlowDivider;
 
 	// Artifact removal on the decoded planes, before anything converts or resizes the
@@ -420,6 +469,27 @@ struct Settings_t {
 	// preset's key is held: a virtual key in the low byte, PRESETKEY_* above it; 0, none.
 	// Kept out of the presets.
 	int  iHdrCurveTuneKey;
+
+	// The frame generation: FRAMEGEN_*, and the pictures a second it shows, the film at each
+	// one's own moment: iFrameGenTarget, which the screen is put in, or the screen's own
+	// (FRAMEGEN_TARGET_*). Direct3D 11 and render ahead.
+	int  iFrameGen;
+	int  iFrameGenTarget;
+
+	// The motion vectors: what DLSS is given, MOTION_DLSS_*, and what EchoFG's pictures stand
+	// on, MOTION_MADE_*. With iDlssNRFlowDivider, on the frame generation's tab.
+	int  iMotionDlss;
+	int  iMotionMade;
+
+	// NVIDIA VFG's model, FRAMEGEN_VFG_*: the one asked for, from which the renderer steps down
+	// when the GPU has no time for it.
+	int  iFrameGenVfgQuality;
+
+	// Edge Aegis, Veyra's refinement of the vectors along the edges, on EchoStorm's vectors when
+	// EchoFG is told to stand on them (MOTION_MADE_EchoStorm); at half resolution on a picture more
+	// than 2560 wide with bMotionEdgeAegisHalf.
+	bool bMotionEdgeAegis;
+	bool bMotionEdgeAegisHalf;
 
 	Settings_t() {
 		SetDefault();
@@ -531,6 +601,13 @@ struct Settings_t {
 		iHdrCurvePeakCap                = 0;
 		iHdrCurveStrength               = 100;
 		iHdrCurveTuneKey                = 0;
+		iFrameGen                       = FRAMEGEN_Off;
+		iFrameGenTarget                 = FRAMEGEN_TARGET_Screen;
+		iMotionDlss                     = MOTION_DLSS_Cleaned;
+		iMotionMade                     = MOTION_MADE_Auto;
+		iFrameGenVfgQuality             = FRAMEGEN_VFG_Medium;
+		bMotionEdgeAegis                = false;
+		bMotionEdgeAegisHalf            = true;
 	}
 };
 
@@ -550,7 +627,7 @@ inline void CopyDlssSettings(Settings_t& dst, const Settings_t& src)
 	dst.iDlssNRStabilizer     = src.iDlssNRStabilizer;
 	dst.bDlssNRAfterUpscale   = src.bDlssNRAfterUpscale;
 	dst.iDlssNRWorkingScale   = src.iDlssNRWorkingScale;
-	dst.iDlssNRFlowDivider    = src.iDlssNRFlowDivider;
+	// iDlssNRFlowDivider is not here any more: the motion's, on the frame generation's tab.
 	dst.iDlssNRToggleKey      = src.iDlssNRToggleKey;
 	wcscpy_s(dst.szDlssNRDllPath, src.szDlssNRDllPath);
 	dst.bDlssSR               = src.bDlssSR;

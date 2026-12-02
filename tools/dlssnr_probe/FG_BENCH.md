@@ -1,0 +1,315 @@
+# Frame generation: the bench, November 2026
+
+Frame generation starts again on `best-of` from nothing, measured before anything goes into the
+filter. This is what `dlssnr_harness --tfgmotion` and `--tfggen` measured on the RTX 4060 (driver
+621.40), and what it says about where each piece belongs.
+
+## How it is measured
+
+- **The film:** an interlaced film deinterlaced a picture a field, 50 pictures a second, eight
+  stretches of 26 pictures spread over it (`upscale_refs\fg_truth`, not in git): fast pans,
+  slow ones, a near still one, and two cuts. Taken one picture in two (or four) as the renderer
+  would play it; the pictures between are the truth. 95 pairs at x2, 47 at x4; a pair a cut lies
+  between is counted apart.
+- **The synthetic scenes** (`--tfgmotion`): a 4K film frame, a window moving over it by known
+  amounts: still, pans from a third of a pixel to 120 pixels, an object over a still picture,
+  fine bars panning by less than their period. Endpoint error of the vectors against the exact
+  truth: where the truth is known, where there is detail, along the picture's edges (what was in
+  the picture before), what an object uncovers.
+- **PSNR** of the colour channels of the picture made against the one truly there, over the
+  whole picture, along its edges (64 px at 1080p, 128 at 4K) and inside them. HDR: the same
+  film as PQ BT.2020 (its white at 203 nits), PSNR of the 10-bit codes.
+- **GPU time** a picture made, the generator's own: D3D timestamps, CUDA events for VFG. FRUC
+  and ANR work outside the queue the bench times (CUDA, Vulkan): their time is the wait for
+  them, an upper bound.
+
+## 1. The motion
+
+### The sources, against the exact truth (1080p SDR, over the scenes that move)
+
+| Source | Mean error (px) | Where detail | Along the edges | GPU |
+|---|---|---|---|---|
+| Optical Flow raw | 0.327 | 0.346 | 0.312 | 0.91 ms |
+| Optical Flow cleaned as DLSS SR has it | **0.183** | **0.251** | 0.101 | 1.30 ms |
+| Optical Flow cleaned as DLSS 5 NR has it (2/3) | 0.202 | 0.298 | **0.076** | 1.73 ms |
+| EchoStorm + FlowFix | 2.066 | 0.931 | 2.193 | 1.25 ms |
+| Combined (OF cleaned / EchoStorm / none) | 0.413 | 0.659 | 0.132 | +0.32 ms |
+| OF raw + Veyra's FlowRefine/FlowFill | 0.318 | 0.365 | 0.264 | +1.41 ms |
+| OF SR + FlowRefine/FlowFill | 0.196 | 0.274 | 0.105 | +1.41 ms |
+| EchoStorm + FlowRefine/FlowFill | 1.862 | 0.919 | 2.042 | +1.51 ms, EchoStorm backward besides |
+
+- PQ HDR10 measures the same (OF SR 0.180, EchoStorm 1.942): the luma convention does not matter.
+- EchoStorm's mean is its coarse guess in flat sky on big pans; where there is detail it is near
+  the others. In the fine bars it is lost (16 px; Optical Flow 1.2).
+- FlowFill does what it is for -- what the object uncovers, 3.26 px to 1.94 on raw Optical Flow --
+  and nothing else for our vectors: Veyra's edge gain came from its own vectors, which it zeroed
+  along the edges.
+- EchoStorm + R/F read 8.240 px here, and 34.84 dB on the film, until 2 December 2026: EchoStorm's
+  backward field was measured without the pyramid of the picture it starts from, so it was zero,
+  and the check threw out every vector that moved. Measured as the filter does it, it is the row
+  above, and 38.12 dB (*What Veyra calls Edge Aegis*).
+
+### Measured before the enlargement or after
+
+At 4K, over the scenes that move:
+
+| Source | Measured on the 4K picture | Measured at 1080p, scaled x2 |
+|---|---|---|
+| OF raw | 0.437 px, 1.13 ms | 0.432 px, 0.91 ms |
+| OF cleaned (SR) | 0.244 px, 1.70 ms | **0.217 px, 1.30 ms** |
+| OF cleaned (NR 2/3) | 0.209 px, 5.25 ms | 0.231 px, 1.74 ms |
+| EchoStorm | 5.076 px, 1.59 ms | 5.018 px, 1.18 ms |
+
+**Measured before the enlargement, the motion is as good and cheaper.**
+
+### What the vectors are worth to a picture made (EchoFG on the film, x2, 1080p)
+
+| Source | Whole | Edges | Inside | Across a cut |
+|---|---|---|---|---|
+| OF raw | **38.33** | **38.91** | **38.52** | 16.73 |
+| Combined | 38.21 | 38.84 | 38.37 | 17.09 |
+| EchoStorm | 38.18 | 38.79 | 38.36 | 17.13 |
+| OF raw + R/F | 38.19 | 38.86 | 38.35 | 16.67 |
+| EchoStorm on the pair + R/F | 38.12 | 38.77 | 38.26 | 17.83 |
+| OF SR + R/F | 37.58 | 38.39 | 37.70 | 19.98 |
+| OF cleaned (NR) | 37.49 | 38.38 | 37.56 | 19.96 |
+| OF cleaned (SR) | 37.42 | 38.36 | 37.49 | **19.98** |
+| none | 33.27 | 34.53 | 33.21 | 19.98 |
+| plain blend | 33.52 | 34.75 | 33.45 | 18.21 |
+
+- **The DLSS SR cleaning costs a picture made 0.9 dB.** It draws blocks to the global motion and
+  steadies moving subjects, which is what DLSS SR needs to stay calm, and not what a picture
+  half way needs. On the synthetic scenes, all made of one motion, it wins; on a film it loses.
+- Its cut test is worth having: across a cut it sends the vectors out of the picture, and the
+  picture made is the new shot (20 dB against 17).
+- At x4 the Combined is best (34.83 / 33.56 / 35.04 at 1/4, 2/4, 3/4); at 4K x2 EchoStorm and the
+  Combined (38.35, 38.33) lead the cleaned vectors (37.11).
+
+### Optical Flow run otherwise (`--tfgmotion --fgvariants`, 30 November 2026)
+
+Before the filter's motion got settings of its own: Optical Flow raw at other sizes, a vector every
+2 pixels or every pixel instead of every 4, NVIDIA's slow preset, its frame blurred as DLSS SR has
+it, without the last picture's flow to start from, and the Combined built on the raw vectors too.
+EchoFG on the film, PSNR of the whole picture; endpoint error over the synthetic scenes that move,
+1080p; GPU a picture:
+
+| Source | 1080p x2 | 1080p x4, at 2/4 | 4K x2 | error, 1080p | GPU 1080p | GPU 4K |
+|---|---|---|---|---|---|---|
+| OF raw, Auto (1/2 at 1080p, 1/4 at 4K) | 38.33 | **33.77** | 38.63 | 0.327 | 1.16 ms | 1.43 ms |
+| OF raw, 1/1 | 38.40 | 33.76 | 38.67 | **0.140** | 2.70 ms | 8.63 ms |
+| OF raw, 2/3 | 38.39 | 33.70 | 38.69 | 0.319 | 1.34 ms | 4.29 ms |
+| OF raw, 1/3 | 38.24 | 33.65 | 38.65 | 0.508 | 0.68 ms | 1.78 ms |
+| OF raw, grid 2 | **38.43** | 33.76 | 38.71 | 0.357 | 2.35 ms | 2.84 ms |
+| OF raw, grid 1 | 38.42 | 33.72 | **38.72** | 0.603 | 6.28 ms | 6.79 ms |
+| OF raw, slow | 38.41 | 33.74 | 38.70 | 0.782 | 1.65 ms | 1.91 ms |
+| OF raw, frame blurred (DLSS SR's) | 38.35 | 33.77 | 38.64 | 0.320 | 1.16 ms | 1.57 ms |
+| OF raw, no temporal hints | 38.37 | 33.75 | 38.65 | 0.308 | 0.91 ms | 1.43 ms |
+| OF cleaned, SR | 37.42 | 33.07 | 37.13 | 0.183 | 1.56 ms | 1.96 ms |
+| EchoStorm | 38.18 | 33.40 | 38.44 | 2.066 | 1.40 ms | 1.98 ms |
+| Combined on OF raw | 38.26 | 33.61 | 38.53 | 0.544 | +0.25 ms | +1.31 ms |
+| Combined on OF SR (above) | 38.21 | 33.56 | 38.41 | 0.413 | +0.25 ms | +1.29 ms |
+
+- On a film nothing beats Optical Flow raw at Auto by more than 0.1 dB, for up to six times its cost;
+  at x4 nothing beats it at all. On the synthetic scenes, measuring the whole picture halves the error
+  and follows the fine bars (0.020 px against 5.93), where the finer grids and the slow preset do
+  worse than the default (the slow preset 2.18 px along the edges against 0.31).
+- The Combined stays below Optical Flow raw at every size: it was better than the cleaned vectors it
+  was built on, which is what the frame generation branch measured it against.
+- The blur DLSS SR's flow frame takes moves a picture made by 0.02 dB at most: the measurement
+  shared with DLSS SR keeps it.
+
+## 2. The generators
+
+### x2, the film at 1080p and at 4K, Optical Flow raw for those that take vectors
+
+| Generator | 1080p | GPU | 4K | GPU | Zero vectors (1080p) | Across a cut |
+|---|---|---|---|---|---|---|
+| NVIDIA VFG, high | 38.93 | 31.6 ms | | | (its own motion) | |
+| **NVIDIA VFG, medium** | **38.85** | 4.4 ms | **39.14** | 5.6 ms | (its own motion) | 16.1 |
+| NVIDIA VFG, low | 38.44 | 1.1 ms | | | (its own motion) | |
+| DLSS FG (NGX, 310.9.16) | 38.44 | 2.7 ms | 38.73 | 6.1 ms | **38.36** | 15.4 |
+| ANR FG V.B20 | 38.39 | (Vulkan) | 38.73 | (Vulkan) | 33.50 | 15.4 |
+| EchoFG (the filter's) | 38.33 | **0.9 ms** | 38.60 | 3.7 ms | 33.27 | 16.7 |
+| FSR 3.1 FG (4.0.2) | 37.68 | 2.5 ms | 37.95 | 9.3 ms | 33.57 | **28.3** |
+| NVIDIA FRUC (OF SDK 5) | 36.59 | 12.1 ms | | | (its own motion) | 12.4 |
+| plain blend | 33.52 | | 33.75 | | | 18.2 |
+
+- **VFG makes the best pictures**, +0.5 dB over the others at 1080p and at 4K, along the edges
+  most; its medium model is the one worth its cost.
+- **DLSS FG runs its own optical flow**: with zero vectors it loses 0.08 dB. ANR, FSR and EchoFG
+  stand on the vectors they are given.
+- **FSR is the only one that knows a cut**: it shows the new shot (28 dB).
+- FRUC is the weakest and among the slowest, in 8 bits only: out.
+
+### VFG's own motion, at other sizes (30 November 2026)
+
+VFG measures its motion on 540 lines. Two variables of the environment its library reads, which
+its documentation does not name, change that: `FGX_FLOW_RESOLUTION` for the low model,
+`FGX_LARGE_FLOW_RESOLUTION` for the medium one (the other one changes nothing of it), so many
+lines, the picture's at most. The high model takes neither. The film one picture in two, PSNR of
+the whole picture and GPU a picture (`--tfggen --fggens vfg`, the variable set):
+
+| Lines | Low, 1080p | Medium, 1080p | Low, 4K | Medium, 4K |
+|---|---|---|---|---|
+| 270 | 37.93, 0.8 ms | 38.33, 1.9 ms | 38.21, 2.3 ms | 38.62, 3.4 ms |
+| 360 | 38.11, 0.9 ms | 38.63, 2.4 ms | 38.38, 2.6 ms | 38.93, 4.0 ms |
+| 540, its own | 38.44, 1.2 ms | 38.85, 4.5 ms | 38.71, 2.7 ms | 39.14, 6.0 ms |
+| 720 | 38.54, 1.8 ms | 38.90, 7.1 ms | 38.81, 3.2 ms | 39.19, 8.6 ms |
+| 1080 | 38.59, 3.5 ms | 38.92, 14.4 ms | 38.87, 4.8 ms | 39.18, 16.0 ms |
+
+They are read as the model is loaded and again as each picture is made: set only while it loads,
+the low model made pictures of nothing like the film (13.9 dB). `--tfgport` has the filter's own
+code change the number in one process, both ways, and finds its own again to the bit.
+
+### x4 (1080p, the film one picture in four, Combined vectors)
+
+| Generator | at 1/4 | at 2/4 | at 3/4 |
+|---|---|---|---|
+| **NVIDIA VFG, medium** | **35.50** | **34.29** | **35.80** |
+| ANR FG | 34.91 | 33.46 | 34.83 |
+| EchoFG | 34.83 | 33.56 | 35.04 |
+| plain blend | 31.20 | 29.55 | 31.13 |
+
+DLSS FG makes one picture between two on the 4060; FSR and FRUC one as well; VFG takes any
+instant (a multiplier and an index, or a time step), as EchoFG does.
+
+### A pair's pictures, and VFG's copies (2 December 2026)
+
+At 120Hz a 24 fps film wants four pictures of each pair. Asked for them as the indices of a
+multiplier of 5 instead of as instants, VFG makes the same pictures to the bit and costs as much
+for each, the first or the fourth (`--tfgport`, 3840x1600 10-bit: low 2.0 ms, medium 6.3 to 6.6, a
+picture whatever the way): it keeps nothing between the pictures of a pair either way, and the
+filter keeps asking for instants. What the copies cost beside the effect: the pair's two pictures
+into its buffers and the picture made back out, 0.5 ms with the first picture of a pair and 0.2
+with each other. A pair after the last one has that one's picture now for its picture before,
+in the effect's buffer already: only the new one is copied, 0.4 ms in place of 0.5, the same
+picture to the bit. Composing from the effect's own buffer would spare the 0.2 ms of each picture
+made, the renderer then reading a CUDA buffer where it reads a texture: not done.
+
+### VFG's models mixed, as Veyra has them (1 December 2026)
+
+Veyra offers *high+medium*, *high+low* and *medium+low*: the picture nearest half way by the first
+model, those nearer the two drawn ones by the second, both loaded. It is an allocation, not a
+model of its own (its report of 11 October 2026, with a 5070). What each model makes at each
+instant (`--tfggen --fggens vfg --fgstep 4 --fgvfgmode 0|1|2`, 1080p) and what it costs a 24 fps
+film at 3840x1600, its motion on its own 540 lines:
+
+| Model | at 1/4 | at 2/4 | at 3/4 | a picture | at 60 Hz, two of them | at 120 Hz, four |
+|---|---|---|---|---|---|---|
+| high | 35.61 | 34.36 | 35.84 | 44.9 ms | 89.8 ms | 179.6 ms |
+| medium | 35.50 | 34.29 | 35.80 | 6.5 ms | 13.0 ms | 26.0 ms |
+| low | 34.90 | 33.81 | 35.36 | 2.0 ms | 4.0 ms | 8.0 ms |
+| high + medium | 35.50 | 34.36 | 35.80 | | 51.4 ms | 64.4 ms |
+| high + low | 34.90 | 34.36 | 35.36 | | 46.9 ms | 50.9 ms |
+| medium + low | 34.90 | 34.29 | 35.36 | | 8.5 ms | 12.5 ms |
+
+- **High brings 0.04 to 0.11 dB** for seven times the cost, and half way, where a mix would use it,
+  0.07: neither mix with it fits 41.7 ms with the picture to draw besides, and neither would show.
+- **Medium + low** gives up the 0.4 to 0.6 dB of the pictures it makes low, and has two qualities
+  alternating. The medium model on 360 lines costs 4.0 ms at 4K and gives up 0.2 dB, the same for
+  every picture. Not taken into the filter.
+
+### What Veyra calls Edge Aegis
+
+The vectors refined along the edges by matching the pictures again, then checked against those of
+the other direction and filled from their neighbours where they disagree: FlowRefine and FlowFill,
+the *R/F* rows above. It is for generators that are given vectors, and Veyra leaves it out of VFG,
+which measures its own; Veyra runs it on optical flow only. EchoFG on Optical Flow raw loses 0.14 dB
+by it (38.33 to 38.19) for 1.41 ms, and what an object uncovers is all it makes better.
+
+It went into the filter on 2 December 2026 at the maintainer's word, on EchoStorm's vectors, as the
+frame maker measures them -- from nothing on each pair, and backward too (`Shaders/d3d11/
+cs_motion_edge.hlsl`, which fg_motion_passes.hlsl includes; `CEdgeAegis` gives the bench's passes'
+vectors to the bit). Its luma is read once a picture: computed for each of the 90 samples a pixel
+compares, an HDR picture's two passes took 5.97 ms at 1080p against 1.42 for an SDR one, and take
+1.54 now.
+
+| EchoStorm on the pair | Error, 1080p scenes | Film 1080p x2 | at 1/4, 2/4, 3/4 (x4) | Film 4K x2 | GPU a pair 1080p | 4K |
+|---|---|---|---|---|---|---|
+| as it comes | 2.066 px | **38.18** | **34.70 / 33.40 / 34.89** | **38.35** | 1.31 ms | 1.84 ms |
+| with Edge Aegis | **1.862 px** | 38.12 | 34.66 / 33.35 / 34.85 | 38.20 | 3.51 ms | 7.75 ms |
+
+Nearer the truth where the motion is one piece, a shade worse on a film, for some 2 ms at 1080p
+and 6 at 4K: offered, off by default.
+
+At half resolution on a 4K picture -- the pictures and the fields brought to half their size each
+way, the passes run there, the vectors brought back -- it does better than at the picture's size,
+and as well as none on the film (`--tfgmotion --fgea`): 38.36 dB, the edges 39.04, against 38.20 and
+38.89 at the picture's size and 38.35 and 38.99 without it; the vectors' error on the scenes at 4K
+4.410 px against 4.745 and 5.076; 2.1 ms for the passes against 6.1. On by default with it, the
+filter's "Half resolution on 4K sources".
+
+### EchoStorm's size on the pair (2 December 2026)
+
+EchoStorm analyses a picture at its size, at half of it or at a quarter; the filter took half above
+2560 pixels wide, as MPC-NeuralRenderer does, and the picture's size below. Measured at each, the
+pair from nothing as the frame maker measures it (`--tfgmotion --fgechoscale` for the film, one
+picture in two, EchoFG in the filter's cells: 2 pixels at 1080p, 4 at 4K; the scenes for the error
+and the cost):
+
+| EchoStorm on the pair | Film 1080p x2 | Film 4K x2 | Error, 1080p scenes | 4K scenes | GPU a pair 1080p | 4K |
+|---|---|---|---|---|---|---|
+| the picture's size | **38.18** | 38.41 | 2.066 px | 5.644 px | 1.32 ms | 4.61 ms |
+| half | 38.16 | **38.44** | **1.667 px** | **5.076 px** | 0.77 ms | 1.81 ms |
+| a quarter | 38.09 | 38.43 | 2.654 px | 5.288 px | 0.48 ms | 1.31 ms |
+
+Within 0.1 dB on the film at every size; at 4K the picture's size costs 2.5 times half of it for
+nothing. The filter's Motion vectors resolution now sets it, the size that has at least the lines
+asked for, and keeps that rule at Auto.
+
+### HDR (PQ, 1080p x2, PSNR of the 10-bit codes)
+
+| Generator | Whole | GPU |
+|---|---|---|
+| NVIDIA VFG, medium | **41.77** | 4.3 ms |
+| ANR FG | 41.41 | (Vulkan) |
+| EchoFG | 41.33 | 1.5 ms |
+| FSR 3.1 FG | 40.73 | 2.4 ms |
+| plain blend | 36.65 | |
+
+The order holds in HDR. FRUC has no HDR. DLSS FG refused every HDR picture in the bench
+(0xBAD00005, the same refusal it gives an SDR one now and then, which a second feature does
+not cure); the frame generation branch ran it in HDR10 in the filter, so this is the bench's, to
+be looked at when DLSS FG goes into the filter.
+
+### Made at 1080p and enlarged, or made at 4K
+
+The same 4K truth; at 1080p the generator and its motion work on the film's own size and the
+picture made is enlarged by the scaler that made the truth.
+
+| Generator | Made at 4K | Made at 1080p, enlarged | Motion at 1080p, made at 4K |
+|---|---|---|---|
+| EchoFG | 38.60, 3.7 ms | **38.65, 0.9 ms** | 38.58 |
+| NVIDIA VFG, medium | 39.14, 5.6 ms | **39.18, 4.3 ms** | (its own motion) |
+| DLSS FG | 38.73, 6.1 ms | **38.76, 2.6 ms** | 38.70 |
+| ANR FG | 38.73 | **38.70** | 38.71 |
+| FSR 3.1 FG | 37.95, 9.3 ms | **37.99, 2.4 ms** | 37.94 |
+
+**A picture made at the film's size and enlarged is as good as one made at 4K, for a quarter of
+the cost or less.** That holds where nothing temporal comes after the generator. Where DLSS SR or
+DLSS 5 NR follows (they cannot be given made pictures), the generator works at the end, on the
+motion measured before the enlargement and scaled up: the last column, which loses nothing
+(0.01 to 0.03 dB). **One motion, measured before the enlargement, serves both places.**
+
+## 3. What each needs, and what may be shipped
+
+| Generator | API | Its runtime | Ships with the filter? |
+|---|---|---|---|
+| EchoFG | Direct3D 11 (the filter's) | ours (EchoStorm, MIT) | yes |
+| NVIDIA VFG | CUDA (D3D11 or D3D12 by interop) | nvidia-vfx (NVIDIA licence, Ada and Blackwell) | no: beside the filter, as nvngx |
+| DLSS FG | Direct3D 12 | nvngx_dlssg.dll (NVIDIA) | no: beside the filter |
+| ANR FG | Direct3D 12 (Vulkan inside) | Apex Compute, no licence published | no: bench only |
+| FSR 3.1 FG | Direct3D 12 | AMD signed DLLs (MIT SDK) | yes, the signed DLLs |
+| XeSS-FG | Direct3D 12, presents itself | Intel signed DLLs | no: left out (below) |
+| FRUC | Direct3D 11 + CUDA, 8-bit | Optical Flow SDK | out |
+
+**XeSS-FG was left out**, at the maintainer's word (2 December 2026). It presents through a swap
+chain of its own and hands no picture back, so that the bench has nothing to measure; it makes
+the same number of pictures between every two (`xefgSwapChainSetNumInterpolatedFrames`), and the
+RTX 4060 takes one; and on the frame generation branch, where it was built in as the last step,
+its pacer left out one picture of each pair on NVIDIA, which one depending on the phase.
+
+## Not measured yet
+
+- **AMD's FidelityFX optical flow** as a source: it needs the FidelityFX SDK 1.1.4 (471 MB) built.
+- **DLSS FG in HDR**, refused in the bench (above).

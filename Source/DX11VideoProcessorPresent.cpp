@@ -29,6 +29,7 @@
 #include "VideoRenderer.h"
 #include "DX11VideoProcessor.h"
 #include "DX11VideoProcessorShared.h"
+#include "FrameGen/ScreenRate.h"
 #include "Shaders.h"
 
 // Present returns when the picture has been queued, not when it is shown. With a
@@ -182,8 +183,10 @@ void CDX11VideoProcessor::WaitForScheduledPresent(const CPresentSchedule::Plan& 
 		m_PreciseSleep.Sleep(std::min(remainingMs, tickDone ? 10.0 : 1.0));
 	}
 
-	if (!tickDone) {
-		m_RenderAhead.CountLate(); // not done at its present time
+	// Not done at its present time. A frame of the frame generation is put in the back buffer
+	// just before it, with the refresh before the screen takes it: not counted.
+	if (!tickDone && !plan.bFrame) {
+		m_RenderAhead.CountLate();
 	}
 	m_tickPictureDone = tickDone;
 	if (bMeasure) {
@@ -221,12 +224,19 @@ void CDX11VideoProcessor::NoteSwapChainForTrace()
 	if (!m_pDXGISwapChain1 || FAILED(m_pDXGISwapChain1->GetDesc1(&desc))) {
 		return;
 	}
-	const std::wstring note = std::format(
+	std::wstring note = std::format(
 		L"swap chain {}x{} format {} buffers {} effect {} flags {:#x}, refresh {:.4f} ms, wait for vblank {}, adjust present time {}, render ahead {}, exclusive {}, video delay {} ms, dwm kept composing {}",
 		desc.Width, desc.Height, (int)desc.Format, desc.BufferCount, (int)desc.SwapEffect, desc.Flags,
 		m_dRefreshPeriodMs, m_bVBlankBeforePresent ? 1 : 0, m_bAdjustPresentTime ? 1 : 0, RenderAheadActive() ? 1 : 0,
 		m_bExclusiveScreen ? 1 : 0, m_rtVideoDelay / 10000,
 		m_DwmKeepAlive.Now() == CDwmKeepAlive::Drawing ? L"yes" : m_DwmKeepAlive.Now() == CDwmKeepAlive::Waiting ? L"no, not in a window" : L"no");
+	// The frame generation's target, and the display mode it took the place of (ScreenRate.h).
+	if (const ScreenRate::State state = ScreenRate::Now(); state.target > 0) {
+		note += std::format(L", frame generation target {}{}", state.target, state.bNone ? L", no such mode on this screen" : L"");
+		if (state.askedHz > 0) {
+			note += std::format(L", the player's {} Hz given as it", state.askedHz);
+		}
+	}
 	if (note != m_strTraceNote) {
 		m_strTraceNote = note;
 		m_PacingTrace.Note(note);

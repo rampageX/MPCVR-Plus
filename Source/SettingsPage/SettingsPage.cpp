@@ -28,6 +28,8 @@
 #include "Greying.h"
 #include "HostDialogTheme.h"
 #include "../HdrCurve.h"
+#include "../FrameGen/vfg/VfgGenerator.h"
+#include "../FrameGen/ScreenRate.h"
 
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -78,8 +80,8 @@ static std::wstring StabilizerText(int value)
 	return value ? std::to_wstring(value) : std::wstring(L"Off");
 }
 
-// What the stabilizer's Optical Flow divides the working picture by; 1 is the picture
-// itself, 0 Auto, DLSSNR_FLOW_TWO_THIRDS two thirds of it. On the slider, 1/4, 1/3, 1/2,
+// What Optical Flow divides the film's picture by, for every step that takes its motion; 1
+// is the picture itself, 0 Auto, DLSSNR_FLOW_TWO_THIRDS two thirds of it. On the slider, 1/4, 1/3, 1/2,
 // 2/3, Full and Auto from left to right: the fraction of the picture, which a bare 4 did
 // not say. The notches are a table, since 2/3 came after the others and is saved as a
 // value of its own: the order on the slider is not the order of the values.
@@ -147,6 +149,7 @@ static const struct {
 	{ CVRSettingsPPage::SECTION_DlssNR,  IDD_SECTION_DLSSNR,  L"DLSS 5 NR"    },
 	{ CVRSettingsPPage::SECTION_Hdr,     IDD_SECTION_HDR,     L"HDR"          },
 	{ CVRSettingsPPage::SECTION_HdrCurve, IDD_SECTION_HDRCURVE, L"HDR curve"  },
+	{ CVRSettingsPPage::SECTION_FrameGen, IDD_SECTION_FRAMEGEN, L"Frame generation" },
 	{ CVRSettingsPPage::SECTION_Present, IDD_SECTION_PRESENT, L"Presentation" },
 	{ CVRSettingsPPage::SECTION_Presets, IDD_SECTION_PRESETS, L"Presets"      },
 };
@@ -411,13 +414,57 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 	{ IDC_SLIDER7,
 		L"Steadies the network's changes over time, so the picture doesn't shimmer from one frame "
 		"to the next, without delaying the video.\n"
-		"Its NVIDIA Optical Flow also gives the network its motion vectors.\n"
-		"100 is recommended. 0 turns the stabilizer and the motion vectors off." },
+		"It follows the motion NVIDIA Optical Flow measures, raw, which the Frame generation tab's "
+		"Motion vectors set.\n"
+		"100 is recommended. 0 turns the stabilizer off; the network keeps its motion vectors." },
 	{ IDC_SLIDER10,
-		L"Resolution at which NVIDIA Optical Flow measures motion for the stabilizer and the "
-		"network: 1/4, 1/3, 1/2 or 2/3 of the working picture, or Full size.\n"
-		"Lower is faster; higher follows fine motion more closely. Auto, the default, uses about "
-		"540 lines (half size for a 1080p film)." },
+		L"Resolution at which the motion is measured: by NVIDIA Optical Flow, once a picture, for "
+		"every step that follows it -- DLSS 5 NR (its network and its stabilizer), DLSS Super "
+		"Resolution, the DLAA after scaling and EchoFG; by NVIDIA VFG, its own; and by EchoStorm, on "
+		"the two pictures EchoFG makes one between. 1/4, 1/3, 1/2 or 2/3 of the film's picture, or "
+		"Full size.\n"
+		"Auto, the default, gives each what it was tuned with: Optical Flow about 540 lines, half "
+		"size for a 1080p film, a quarter for a 4K one. Full size costs about twice as much at 1080p and six "
+		"times at 4K, and measured at most 0.1 dB better for EchoFG on a film and no better for "
+		"DLSS Super Resolution.\n"
+		"NVIDIA VFG has 540 lines at Auto. On a film at 1080p its medium model made 38.3 dB on 270 "
+		"lines for 1.9 ms of GPU a picture, 38.6 on 360 for 2.4, 38.85 on 540 for 4.5 and 38.9 on "
+		"1080 for 14; its low model 37.9 for 0.8, 38.1 for 0.9, 38.4 for 1.2 and 38.6 for 3.5. Its "
+		"high model has one size.\n"
+		"EchoStorm works at the size of the pictures made, half of it or a quarter, whichever has at "
+		"least the lines asked for; at Auto the pictures' size up to 2560 pixels wide and half above. "
+		"On a film EchoFG made 38.18, 38.16 and 38.09 dB at the three at 1080p, for 1.3, 0.8 and 0.5 "
+		"ms a pair; at 4K 38.41, 38.44 and 38.43, for 4.6, 1.8 and 1.3 ms." },
+	{ IDC_MOTION_DLSS,
+		L"The motion vectors DLSS 5 NR's network, DLSS Super Resolution and the DLAA after scaling "
+		"are given.\n"
+		"Cleaned, recommended: each block is drawn to the picture's global motion where it lies "
+		"within its noise, and the moving ones are steadied, so a still background stays still and "
+		"a moving subject does not shimmer. Raw: NVIDIA Optical Flow as it comes; under DLSS Super "
+		"Resolution a still background shimmered half as much again, and a moving subject six "
+		"times as much.\n"
+		"On a change of shot both leave the picture, so that DLSS Super Resolution forgets the "
+		"shot before." },
+	{ IDC_MOTION_MADE,
+		L"What the pictures EchoFG makes stand on, for the frame generation and the 60Hz "
+		"hiccups alike. NVIDIA VFG measures its own.\n"
+		"Auto, recommended: NVIDIA Optical Flow as it comes where it runs, EchoStorm elsewhere. "
+		"Against the pictures truly between two on a film, EchoFG made 38.3 dB on Optical Flow, "
+		"38.2 on EchoStorm and 37.4 on Optical Flow cleaned: the cleaning that steadies DLSS "
+		"draws moving things to the motion of the whole, and a picture made half way shows it." },
+	{ IDC_MOTION_EDGE_AEGIS,
+		L"Veyra's Edge Aegis, on EchoStorm's vectors: each one refined along the edges by matching "
+		"the two pictures again, checked against the vectors EchoStorm measures the other way round, "
+		"and filled from its neighbours where it still does not hold. For the frame generation and "
+		"the 60Hz hiccups alike.\n"
+		"On scenes whose motion is known it brought EchoStorm's error from 2.07 to 1.86 pixels. On a "
+		"film EchoFG made 38.12 dB with it and 38.18 without at 1080p. It costs EchoStorm once more, "
+		"backward, and 1.5 ms at 1080p on an RTX 4060. Off is recommended." },
+	{ IDC_MOTION_EDGE_AEGIS_HALF,
+		L"Edge Aegis on a picture more than 2560 pixels wide at half its size each way, the vectors "
+		"brought back: on a film at 4K EchoFG made 38.36 dB, against 38.20 with Edge Aegis at the "
+		"picture's size and 38.35 without it, for 2.1 ms on an RTX 4060 where the picture's size took "
+		"6.1. Recommended." },
 	{ IDC_COMBO11,
 		L"The look the network aims for. Default is recommended; Natural and Cinematic are "
 		"NVIDIA's other styles." },
@@ -633,10 +680,41 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		"once an hour or so goes where it falls." },
 	{ IDC_CADENCE_MADE,
 		L"When no change of shot comes in time, the hiccup's extra refresh shows a frame "
-		"interpolated between the two pictures (EchoFG) instead of holding one.\n"
+		"interpolated between the two pictures (EchoFG) instead of holding one, on the motion the "
+		"Frame generation tab's Motion vectors give it: what EchoFG stands on, Edge Aegis and the "
+		"resolution.\n"
 		"It costs the GPU about as much as a picture, once every few seconds, and asks for each "
 		"picture earlier while it waits. A frame not ready in time falls back to the plain hiccup. "
 		"Needs Direct3D feature level 11_1." },
+	{ IDC_FRAMEGEN,
+		L"Every refresh of the screen shows the film as it is at that refresh's own moment, a "
+		"picture made between the two drawn around it: a film at 24 fps on a 60Hz screen moves "
+		"evenly, without the 3:2 cadence's judder, and no hiccup is left to place.\n"
+		"Auto: NVIDIA VFG where its runtime is installed and the GPU takes it (RTX 40 and later), "
+		"EchoFG elsewhere. NVIDIA VFG: VFG alone, nothing where it cannot run. EchoFG: on any card.\n"
+		"Nothing is made across a change of shot. A picture with no time to be made shows the drawn "
+		"picture nearer it, and when that comes too often the renderer takes VFG's model below, then "
+		"EchoFG. Each picture is asked for a frame earlier. Needs Direct3D 11 and render ahead.\n"
+		"Where the film and the screen nearly fit -- 23.976 fps on 60 or 120Hz, 29.97 on 60 -- the "
+		"drawn pictures keep refreshes of their own, and the hiccup the two rates owe is "
+		"interpolated: the film shown 2% slower over half a second or so. On a screen at the film's "
+		"own rate every refresh already has its picture, and only that hiccup is made." },
+	{ IDC_FRAMEGEN_VFG,
+		L"NVIDIA VFG's model. Against the pictures truly between two of a film at 1080p, on an "
+		"RTX 4060: low 38.44 dB for 1.1 ms of GPU a picture, medium 38.85 for 4.4 ms, high 38.93 "
+		"for 31.6 ms, and 45 at 3840x1600. A 24 fps film at 60Hz takes two pictures every 42 ms: "
+		"the high model is too slow for it there.\n"
+		"When the model asked for is too slow, the renderer takes the one below, then EchoFG, and "
+		"the statistics say so. Another model is loaded while EchoFG makes the pictures." },
+	{ IDC_FRAMEGEN_TARGET,
+		L"The pictures a second the frame generation shows. The screen is put in that rate as the "
+		"film starts -- 60 fps is 60Hz, 120 fps 120Hz -- and back three seconds after it is closed; "
+		"a player that asks for a display mode of its own meanwhile is given this rate instead.\n"
+		"A screen without that rate is put in its slowest multiple, each picture held as many "
+		"refreshes, and left as it is when it has none. A film faster than the target leaves the "
+		"screen alone.\n"
+		"Too much for the GPU, and the picture stutters: choose a lower one. Screen's own: the "
+		"screen is left as it is, and every refresh has its picture." },
 	{ IDC_SWAPCHAIN_RENEW,
 		L"A bug in Windows, not in the renderer nor in the NVIDIA driver: after a while at "
 		"23.976Hz (often half an hour), Windows' graphics kernel loses its count of the screen's "
@@ -894,6 +972,26 @@ void CVRSettingsPPage::FillCombos()
 	Combo_AddData(Item(IDC_COMBO_SDRTM), L"Metadata", SDRTM_Metadata);
 	Combo_AddData(Item(IDC_COMBO_SDRTM), L"Measured", SDRTM_Measured);
 
+	// The frame generation: who makes the pictures, and the rates it may be held to.
+	Combo_AddData(Item(IDC_FRAMEGEN), L"Off",                     FRAMEGEN_Off);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"Auto (VFG, else EchoFG)", FRAMEGEN_Auto);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"NVIDIA VFG",              FRAMEGEN_Vfg);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"EchoFG",                  FRAMEGEN_EchoFG);
+	Combo_AddData(Item(IDC_FRAMEGEN_VFG), L"Low",                  FRAMEGEN_VFG_Low);
+	Combo_AddData(Item(IDC_FRAMEGEN_VFG), L"Medium (recommended)", FRAMEGEN_VFG_Medium);
+	Combo_AddData(Item(IDC_FRAMEGEN_VFG), L"High",                 FRAMEGEN_VFG_High);
+	Combo_AddData(Item(IDC_FRAMEGEN_TARGET), L"Screen's own", FRAMEGEN_TARGET_Screen);
+	for (const int rate : { 24, 25, 30, 48, 50, 60, 72, 90, 100, 120, 144, 240 }) {
+		Combo_AddData(Item(IDC_FRAMEGEN_TARGET), std::format(L"{} fps", rate).c_str(), rate);
+	}
+	// The motion vectors: what DLSS is given, what EchoFG's pictures stand on.
+	Combo_AddData(Item(IDC_MOTION_DLSS), L"Cleaned",                            MOTION_DLSS_Cleaned);
+	Combo_AddData(Item(IDC_MOTION_DLSS), L"Raw",                                MOTION_DLSS_Raw);
+	Combo_AddData(Item(IDC_MOTION_MADE), L"Auto (Optical Flow, else EchoStorm)", MOTION_MADE_Auto);
+	Combo_AddData(Item(IDC_MOTION_MADE), L"Optical Flow, raw",                  MOTION_MADE_OpticalFlow);
+	Combo_AddData(Item(IDC_MOTION_MADE), L"Optical Flow, cleaned",              MOTION_MADE_Cleaned);
+	Combo_AddData(Item(IDC_MOTION_MADE), L"EchoStorm",                          MOTION_MADE_EchoStorm);
+
 	// Veyra's presets, and the values as typed.
 	Combo_AddData(Item(IDC_HDRCURVE_PRESET), L"Dark lift",       HdrCurve::DarkLift);
 	Combo_AddData(Item(IDC_HDRCURVE_PRESET), L"Highlight guard", HdrCurve::HighlightGuard);
@@ -1073,6 +1171,14 @@ void CVRSettingsPPage::SetControls()
 	SetCheck(IDC_CADENCE_CUT, m_SetsPP.iCadenceSlips != CADENCE_SLIPS_Off);
 	SetCheck(IDC_CADENCE_MADE, m_SetsPP.iCadenceSlips == CADENCE_SLIPS_OnCutOrMade);
 	SetCheck(IDC_SWAPCHAIN_RENEW, m_SetsPP.bSwapChainRenew);
+	Combo_SelectData(Item(IDC_FRAMEGEN), m_SetsPP.iFrameGen);
+	Combo_SelectData(Item(IDC_FRAMEGEN_VFG), m_SetsPP.iFrameGenVfgQuality);
+	Combo_SelectData(Item(IDC_FRAMEGEN_TARGET), m_SetsPP.iFrameGenTarget);
+	ShowFrameGenStatus();
+	Combo_SelectData(Item(IDC_MOTION_DLSS), m_SetsPP.iMotionDlss);
+	Combo_SelectData(Item(IDC_MOTION_MADE), m_SetsPP.iMotionMade);
+	SetCheck(IDC_MOTION_EDGE_AEGIS, m_SetsPP.bMotionEdgeAegis);
+	SetCheck(IDC_MOTION_EDGE_AEGIS_HALF, m_SetsPP.bMotionEdgeAegisHalf);
 	Send(IDC_COMBO6, CB_SETCURSEL, m_SetsPP.iResizeStats, 0);
 	Send(IDC_SLIDER8, TBM_SETPOS, TRUE, (LPARAM)(m_SetsPP.iVideoDelay / VIDEO_DELAY_STEP));
 	SetText(IDC_EDIT10, DelayText(m_SetsPP.iVideoDelay).c_str());
@@ -1212,8 +1318,37 @@ void CVRSettingsPPage::EnableControls()
 	// The workarounds are render ahead's: its schedule places the cadence's hiccup and
 	// sees the pictures Windows holds back.
 	Enable(IDC_GROUP_WORKAROUNDS, !bUpstreamTiming);
-	Enable(IDC_CADENCE_CUT, !bUpstreamTiming);
-	Enable(IDC_CADENCE_MADE, !bUpstreamTiming && m_SetsPP.iCadenceSlips != CADENCE_SLIPS_Off);
+	// With the frame generation on, every refresh has its own picture and no hiccup is left.
+	Enable(IDC_CADENCE_CUT, grey.bCadenceSlips);
+	Enable(IDC_CADENCE_MADE, grey.bCadenceSlips && m_SetsPP.iCadenceSlips != CADENCE_SLIPS_Off);
+	for (const int id : { IDC_FRAMEGEN_GROUP, IDC_STATIC_FRAMEGEN, IDC_FRAMEGEN, IDC_FRAMEGEN_STATUS, IDC_STATIC_FRAMEGEN_NOTE }) {
+		Enable(id, grey.bFrameGenList);
+	}
+	// VFG's model with a list that may ask for VFG; the 32-bit filter has no VFG.
+#ifdef _WIN64
+	const bool bVfgModel = grey.bFrameGenVfg;
+#else
+	const bool bVfgModel = false;
+#endif
+	for (const int id : { IDC_STATIC_FRAMEGEN_VFG, IDC_FRAMEGEN_VFG }) {
+		Enable(id, bVfgModel);
+	}
+	for (const int id : { IDC_STATIC_FRAMEGEN_TARGET, IDC_FRAMEGEN_TARGET, IDC_FRAMEGEN_TARGET_NOTE }) {
+		Enable(id, grey.bFrameGenTarget);
+	}
+	ShowFrameGenTarget();
+	// The motion vectors, with what takes them.
+	for (const int id : { IDC_STATIC_MOTION_DLSS, IDC_MOTION_DLSS }) {
+		Enable(id, grey.bMotionDlss);
+	}
+	for (const int id : { IDC_STATIC_MOTION_MADE, IDC_MOTION_MADE }) {
+		Enable(id, grey.bMotionMade);
+	}
+	Enable(IDC_MOTION_EDGE_AEGIS, grey.bMotionEdgeAegis);
+	Enable(IDC_MOTION_EDGE_AEGIS_HALF, grey.bMotionEdgeAegisHalf);
+	for (const int id : { IDC_MOTION_GROUP, IDC_STATIC_FLOW_DIVIDER, IDC_SLIDER10, IDC_EDIT12, IDC_STATIC_MOTION_NOTE }) {
+		Enable(id, grey.bMotionResolution);
+	}
 	Enable(IDC_SWAPCHAIN_RENEW, !bUpstreamTiming);
 
 	// DLSS. The path boxes stay live even when the feature is off, so a wrong path
@@ -1230,18 +1365,14 @@ void CVRSettingsPPage::EnableControls()
 			IDC_STATIC30, IDC_BUTTON3, IDC_STATIC_DLSSNR_SCALE, IDC_SLIDER9, IDC_EDIT11 }) {
 		Enable(id, bNROn);
 	}
-	// The stabilizer works after the network, whatever its own history does.
-	for (const int id : { IDC_STATIC31, IDC_STATIC32, IDC_SLIDER7, IDC_EDIT8 }) {
+	// The stabilizer works after the network, whatever its own history does. Its motion, and
+	// the network's vectors, are the Motion vectors group's, on the frame generation's tab.
+	for (const int id : { IDC_STATIC31, IDC_STATIC32, IDC_SLIDER7, IDC_EDIT8, IDC_STATIC_DLSSNR_MOTION }) {
 		Enable(id, bNROn);
-	}
-	// Optical Flow runs only while the stabilizer does, and the network's vectors with it.
-	const BOOL bStabOn = bNROn && m_SetsPP.iDlssNRStabilizer > 0;
-	for (const int id : { IDC_STATIC_FLOW_DIVIDER, IDC_SLIDER10, IDC_EDIT12 }) {
-		Enable(id, bStabOn);
 	}
 
 	// DLSS Super Resolution does not depend on DLSS 5 NR: another DLL, another session.
-	// It and the DLAA after scaling are one or the other (Greying.h).
+	// It and the DLAA after scaling are one or the other (Greying.h), in one box.
 	for (const int id : { IDC_STATIC35, IDC_STATIC37, IDC_EDIT9, IDC_BUTTON4 }) {
 		Enable(id, bD3D11);
 	}
@@ -1252,7 +1383,6 @@ void CVRSettingsPPage::EnableControls()
 	for (const int id : { IDC_STATIC36, IDC_COMBO15 }) {
 		Enable(id, grey.bDlssPresetList);
 	}
-	Enable(IDC_DLAA_AFTER_GROUP, bD3D11);
 	Enable(IDC_DLAA_AFTER, grey.bDlaaAfterBox);
 	Enable(IDC_STATIC_DLAA_AFTER_NOTE, grey.bDlaaAfterBox);
 	Enable(IDC_DLAA_AFTER_NR, grey.bDlaaAfterNRBox);
@@ -1615,6 +1745,8 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 				{ IDC_CHECK26, &m_SetsPP.bDlssRenderAhead,     true  },
 				{ IDC_CHECK27, &m_SetsPP.bVPReplaceChroma,     true  },
 				{ IDC_SWAPCHAIN_RENEW, &m_SetsPP.bSwapChainRenew, false },
+				{ IDC_MOTION_EDGE_AEGIS, &m_SetsPP.bMotionEdgeAegis, true },   // its half resolution follows it
+				{ IDC_MOTION_EDGE_AEGIS_HALF, &m_SetsPP.bMotionEdgeAegisHalf, false },
 			};
 			for (const auto& c : checks) {
 				if (nID == c.id) {
@@ -1818,6 +1950,11 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 				{ IDC_COMBO_DVTM,  &m_SetsPP.iHdrDoviToneMappingType, false },
 				{ IDC_COMBO_SDRTM, &m_SetsPP.iSdrToneMappingType,     true  },
 				{ IDC_DEBLOCK,     &m_SetsPP.iDeblock,                true  },
+				{ IDC_FRAMEGEN,     &m_SetsPP.iFrameGen,              true  },   // the hiccup boxes follow it
+				{ IDC_FRAMEGEN_TARGET, &m_SetsPP.iFrameGenTarget,     true  },   // the note beside it
+				{ IDC_FRAMEGEN_VFG, &m_SetsPP.iFrameGenVfgQuality,    false },
+				{ IDC_MOTION_DLSS,  &m_SetsPP.iMotionDlss,            false },
+				{ IDC_MOTION_MADE,  &m_SetsPP.iMotionMade,            true  },   // Edge Aegis follows it
 			};
 			for (const auto& c : byData) {
 				if (nID == c.id) {
@@ -2086,6 +2223,35 @@ void CVRSettingsPPage::SeeCurve(const Settings_t& from)
 	m_curveSeen.iHdrCurvePreset = from.iHdrCurvePreset;
 	m_curveSeen.iHdrCurveStrength = from.iHdrCurveStrength;
 	HdrCurve::StoreValues(m_curveSeen, HdrCurve::ValuesOf(from));
+}
+
+// NVIDIA VFG's runtime is NVIDIA's and never comes with the filter: the page says whether it
+// is where the renderer looks for it.
+void CVRSettingsPPage::ShowFrameGenStatus()
+{
+#ifdef _WIN64
+	const bool bFound = !CVfgGenerator::FindRuntime().empty();
+	SetText(IDC_FRAMEGEN_STATUS, bFound ? L"NVIDIA VFG: its runtime is installed."
+		: L"NVIDIA VFG: its runtime is not installed (a folder nvidia-vfx beside the filter): Auto makes the pictures with EchoFG.");
+#else
+	SetText(IDC_FRAMEGEN_STATUS, L"NVIDIA VFG: in the 64-bit filter only. Auto makes the pictures with EchoFG.");
+#endif
+}
+
+// What the target asks of the screen the page is on.
+void CVRSettingsPPage::ShowFrameGenTarget()
+{
+	std::wstring text;
+	if (m_SetsPP.iFrameGenTarget > 0) {
+		MONITORINFOEXW mi = {};
+		mi.cbSize = sizeof(mi);
+		GetMonitorInfoW(MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST), &mi);
+		const int hz = ScreenRate::PickFor(mi.szDevice, m_SetsPP.iFrameGenTarget);
+		text = !hz ? std::wstring(L"no such mode here: screen's own")
+			: hz == m_SetsPP.iFrameGenTarget ? std::format(L"the screen at {}Hz", hz)
+			: std::format(L"the screen at {}Hz, every {}", hz, hz / m_SetsPP.iFrameGenTarget);
+	}
+	SetText(IDC_FRAMEGEN_TARGET_NOTE, text.c_str());
 }
 
 void CVRSettingsPPage::ShowLogoStatus()

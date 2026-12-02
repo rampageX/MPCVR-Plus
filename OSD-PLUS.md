@@ -1,12 +1,12 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.10
+## Version 1.0.11 (test build)
 
-Integrates the pinned MPCVR-Plus 3.2 release (`e5f1140d3375a0e14af6c98f8c6d77239dae66a2`),
-including the 3.0.1, 3.0.2 and 3.1 updates.
-Adds the HDR curve, HDR auto tune, post-scaling DLAA and updated OSD statistics.
-Retains the upstream MPC-BE dark-dialog implementation (PR #6), our independent
-OSD-Plus version label and hidden sync graph. Future updates remain ordinary Git merges.
+Integrates the official MPCVR-Plus 3.3 release (`adc077115266196ab704298f6cf17f2bcacdf49f`).
+Adds the upstream Frame Generation tab with EchoFG and NVIDIA VFG, shared motion measurement,
+and the 3.3 renderer, shader and FSRCNNX updates.
+Retains the independent OSD-Plus version label, hidden sync graph, audio telemetry and
+low-frequency CPU/GPU sampling. This is a test build; the accepted release manifest remains unchanged.
 
 ## Branches and upstream updates
 

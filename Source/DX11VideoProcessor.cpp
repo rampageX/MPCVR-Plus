@@ -34,6 +34,7 @@
 #include "Shaders.h"
 #include "Utils/CPUInfo.h"
 #include "DX11VideoProcessorShared.h"
+#include "FrameGen/ScreenRate.h"
 
 #include <dxgi1_6.h>
 
@@ -85,6 +86,49 @@ static LONG WINAPI pNewSetWindowLongADX11(
 		return 0L;
 	}
 	return pOrigSetWindowLongADX11(hWnd, nIndex, dwNewLong);
+}
+
+// The display mode a player asks for, at the film's own rate as they do, given the rate the
+// frame generation's target wants instead (ScreenRate.h). A copy of the player's mode is
+// changed, never its own.
+typedef LONG(WINAPI* pChangeDisplaySettingsExW)(
+	_In_opt_ LPCWSTR lpszDeviceName,
+	_In_opt_ DEVMODEW* lpDevMode,
+	_Reserved_ HWND hwnd,
+	_In_ DWORD dwflags,
+	_In_opt_ LPVOID lParam);
+
+pChangeDisplaySettingsExW pOrigChangeDisplaySettingsExWDX11 = nullptr;
+// Renderers alive with the hook. Made by the first and removed by the last: a second one taking
+// the function's address again, once the first has hooked it, would have the hook call itself.
+static std::atomic<int> g_nChangeDisplayHooked = 0;
+static LONG WINAPI pNewChangeDisplaySettingsExWDX11(
+	_In_opt_ LPCWSTR lpszDeviceName,
+	_In_opt_ DEVMODEW* lpDevMode,
+	_Reserved_ HWND hwnd,
+	_In_ DWORD dwflags,
+	_In_opt_ LPVOID lParam)
+{
+	// Counted as a mode change whoever asks, so that what the presentation does meanwhile is put
+	// down to it (ScreenRate::SinceChange). A test changes nothing; it is counted all the same, for
+	// the moment it lasts.
+	const ScreenRate::Changing changing;
+	if (lpDevMode && !(dwflags & CDS_TEST) && lpDevMode->dmSize >= offsetof(DEVMODEW, dmDisplayFrequency) + sizeof(DWORD)) {
+		// The driver's own bytes follow the structure at dmSize, and stay there.
+		const size_t bytes = (size_t)lpDevMode->dmSize + lpDevMode->dmDriverExtra;
+		std::vector<BYTE> copy(std::max(bytes, sizeof(DEVMODEW)));
+		memcpy(copy.data(), lpDevMode, bytes);
+		DEVMODEW& mode = *reinterpret_cast<DEVMODEW*>(copy.data());
+		if (ScreenRate::OnPlayerCall(lpszDeviceName, mode)) {
+			DLog(L"ChangeDisplaySettingsExW() : the player's {} Hz given as {} Hz, the frame generation's target",
+				lpDevMode->dmDisplayFrequency, mode.dmDisplayFrequency);
+			if (ScreenRate::IsCurrent(lpszDeviceName, mode)) {
+				return DISP_CHANGE_SUCCESSFUL;
+			}
+			return pOrigChangeDisplaySettingsExWDX11(lpszDeviceName, &mode, hwnd, dwflags, lParam);
+		}
+	}
+	return pOrigChangeDisplaySettingsExWDX11(lpszDeviceName, lpDevMode, hwnd, dwflags, lParam);
 }
 
 template <typename T>
@@ -463,6 +507,10 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	m_bDlssNRAfterUpscale  = config.bDlssNRAfterUpscale;
 	m_iDlssNRStabilizer    = config.iDlssNRStabilizer;
 	m_iDlssNRFlowDivider   = config.iDlssNRFlowDivider;
+	m_iMotionDlss          = config.iMotionDlss;
+	m_iMotionMade          = config.iMotionMade;
+	m_bMotionEdgeAegis     = config.bMotionEdgeAegis;
+	m_bMotionEdgeAegisHalf = config.bMotionEdgeAegisHalf;
 	m_iDlssNRWorkingScale  = config.iDlssNRWorkingScale;
 	m_bDlssSR              = config.bDlssSR;
 	m_bDlssSRDlaa          = config.bDlssSRDlaa;
@@ -480,8 +528,11 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	// whatever the setting said: unticked, it stayed off until the next file.
 	m_bDlssRenderAhead     = config.bDlssRenderAhead;
 	m_iCadenceSlips        = config.iCadenceSlips;
-	m_PresentSchedule.SetCadenceSlips(m_iCadenceSlips);
 	m_bSwapChainRenew      = config.bSwapChainRenew;
+	m_iFrameGen            = config.iFrameGen;
+	m_iFrameGenTarget      = config.iFrameGenTarget;
+	m_iFrameGenVfgQuality  = config.iFrameGenVfgQuality;
+	m_PresentSchedule.SetCadenceSlips(CadenceSlips());
 
 	m_nCurrentAdapter = -1;
 
@@ -502,6 +553,12 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	pOrigSetWindowLongADX11 = SetWindowLongA;
 	ret = HookFunc(&pOrigSetWindowLongADX11, pNewSetWindowLongADX11);
 	DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for SetWindowLongA() fail");
+
+	if (g_nChangeDisplayHooked++ == 0) {
+		pOrigChangeDisplaySettingsExWDX11 = ChangeDisplaySettingsExW;
+		ret = HookFunc(&pOrigChangeDisplaySettingsExWDX11, pNewChangeDisplaySettingsExWDX11);
+		DLogIf(!ret, L"CDX11VideoProcessor::CDX11VideoProcessor() : hook for ChangeDisplaySettingsExW() fail");
+	}
 
 	MH_EnableHook(MH_ALL_HOOKS);
 
@@ -549,6 +606,13 @@ CDX11VideoProcessor::~CDX11VideoProcessor()
 
 	MH_RemoveHook(SetWindowPos);
 	MH_RemoveHook(SetWindowLongA);
+	if (--g_nChangeDisplayHooked == 0) {
+		MH_RemoveHook(ChangeDisplaySettingsExW);
+		// The film is closed: the screen goes back, in three seconds, unless the next film of a
+		// playlist wants it where it is. A television takes as long over a mode, twice.
+		ScreenRate::Want(0, nullptr, false);
+		ScreenRate::SettleSoon(3000);
+	}
 }
 
 void CDX11VideoProcessor::FillDisplayParams()
@@ -754,7 +818,7 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_TexsPostScale.Release();
 	ReleaseDlssNRTextures(true);
 	m_DlssSR.ReleaseFeature();
-	m_DlssSRMotion.Release();
+	ReleaseMotion();
 	m_SRCutReadback.Release();
 	m_HdrTraceReadback.Release();
 	m_RenderAhead.Reset();
@@ -1907,6 +1971,7 @@ HRESULT CDX11VideoProcessor::SetDevice(ID3D11Device *pDevice, ID3D11DeviceContex
 	// One picture waiting is all a renderer that times its own presents needs.
 	if (CComQIPtr<IDXGIDevice1> pDXGIDevice1 = pDXGIDevice.p) {
 		pDXGIDevice1->SetMaximumFrameLatency(1);
+		m_frameLatency = 1;
 	}
 
 	CComPtr<IDXGIAdapter> pDXGIAdapter;
@@ -2146,14 +2211,17 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 	// of 517 left out and 44 repeated, against 2 and none. A shader prescaler pays it
 	// too without waiting for anything: FSRCNNX 16 was ready in 39.2 ms and counted late
 	// on every picture, in 17.7 with the third buffer. With nothing heavy in the chain
-	// the two play the same. HDR output keeps upstream's six.
+	// the two play the same. HDR output keeps upstream's six, and the frame generation takes seven:
+	// some of them wait, one at 60 Hz and four at 120 (CPresentSchedule::FrameQueue).
 	// MPCVR_SWAPCHAIN_BUFFERS=n in the environment forces the count, to measure it again.
 	static const UINT s_buffersAsked = [] {
 		wchar_t value[16] = {};
 		const DWORD length = GetEnvironmentVariableW(L"MPCVR_SWAPCHAIN_BUFFERS", value, (DWORD)std::size(value));
 		return (length && length < std::size(value)) ? (UINT)std::clamp(_wtoi(value), 0, 16) : 0u;
 	}();
-	const UINT flipBuffers = s_buffersAsked >= 2 ? s_buffersAsked : (bHdrOutput ? 6u : 3u);
+	const UINT flipBuffers = s_buffersAsked >= 2 ? s_buffersAsked : (m_iFrameGen != FRAMEGEN_Off ? 7u : bHdrOutput ? 6u : 3u);
+	m_flipBuffers = bFlipModel ? flipBuffers : 0;
+	m_bFlipHdr = bHdrOutput;
 
 	HRESULT hr = S_OK;
 	DXGI_SWAP_CHAIN_DESC1 desc1 = {};
@@ -2436,6 +2504,7 @@ bool CDX11VideoProcessor::ToggleHDR(const DisplayConfig_t& displayConfig, const 
 						 beforeMode.dmPelsWidth, beforeMode.dmPelsHeight, beforeMode.dmDisplayFrequency,
 						 afterMode.dmPelsWidth, afterMode.dmPelsHeight, afterMode.dmDisplayFrequency);
 
+					ScreenRate::OwnCall own;   // the mode it was, not the frame generation's
 					auto ret = ChangeDisplaySettingsExW(displayConfig.displayName, &beforeMode, nullptr, CDS_FULLSCREEN, nullptr);
 					DLogIf(DISP_CHANGE_SUCCESSFUL != ret, L"ToggleHDR() : ChangeDisplaySettingsExW() failed with error {}", HR2Str(HRESULT_FROM_WIN32(ret)));
 
@@ -2498,6 +2567,7 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 
 	m_pFilter->m_FrameStats.SetStartFrameDuration(m_rtAvgTimePerFrame);
 	m_pFilter->m_bValidBuffer = false;
+	FgWantScreen();   // before the player asks for a display mode of its own
 
 	UINT biWidth  = pBIH->biWidth;
 	UINT biHeight = labs(pBIH->biHeight);
@@ -3587,6 +3657,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		m_FieldDrawn = field;
 		m_bDlssNewPicture = true; // not a redraw: the stabilizer may advance
 		m_bDlssSRNewPicture = true;
+		m_bMotionNewPicture = true;
 	}
 
 	RenewSwapChainIfStuck();
@@ -3600,10 +3671,33 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 
 	uint64_t tick1 = GetPreciseTick();
 
+	// The frame generation draws the picture beside the back buffer, which holds the frame held
+	// back from the picture before (FgPresentFrames): put there first, before this picture's work
+	// on the GPU, it is ready by its refresh whatever this one costs. A redraw drops it.
+	if (m_bFgHeld && (!field || frameStartTime == INVALID_TIME)) {
+		m_bFgHeld = false;
+	}
+	ID3D11Texture2D* pDrawTarget = pBackBuffer;
+	if (m_bFgHeld || (field && frameStartTime != INVALID_TIME && FgEvery() > 0)) {
+		D3D11_TEXTURE2D_DESC bb = {};
+		pBackBuffer->GetDesc(&bb);
+		if (SUCCEEDED(m_TexFgDraw.CheckCreate(m_pDevice, bb.Format, bb.Width, bb.Height, Tex2D_DefaultShaderRTarget))) {
+			pDrawTarget = m_TexFgDraw.pTexture;
+		}
+		if (m_bFgHeld) {
+			if (pDrawTarget != pBackBuffer.p && m_TexFgHeld.desc.Width == bb.Width && m_TexFgHeld.desc.Height == bb.Height
+					&& m_TexFgHeld.desc.Format == bb.Format) {
+				m_pDeviceContext->CopyResource(pBackBuffer, m_TexFgHeld.pTexture);
+			} else {
+				m_bFgHeld = false;   // another size, or nowhere to draw beside it
+			}
+		}
+	}
+
 	if (!m_windowRect.IsRectEmpty()) {
 		// fill the BackBuffer with black
 		ID3D11RenderTargetView* pRenderTargetView;
-		if (S_OK == m_pDevice->CreateRenderTargetView(pBackBuffer, nullptr, &pRenderTargetView)) {
+		if (S_OK == m_pDevice->CreateRenderTargetView(pDrawTarget, nullptr, &pRenderTargetView)) {
 			const FLOAT ClearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 			m_pDeviceContext->ClearRenderTargetView(pRenderTargetView, ClearColor);
 			pRenderTargetView->Release();
@@ -3744,7 +3838,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	// measured in the curve's step, drawn for it alone or for the curve.
 	m_bHdrTunePicture = field && HdrCurveStepCounted() && m_pFilter->m_HdrTune.Wants(m_pFilter->m_nFlushGen);
 	if (!m_renderRect.IsRectEmpty()) {
-		hr = Process(pBackBuffer, m_srcRect, m_videoRect, m_FieldDrawn == 2);
+		hr = Process(pDrawTarget, m_srcRect, m_videoRect, m_FieldDrawn == 2);
 	}
 	m_bHdrTunePicture = false;
 
@@ -3752,20 +3846,20 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	// it opens a shot, and what a picture made before it would be made from. Timed with
 	// the steps before it, while the statistics show.
 	m_bCadenceMeasured = false;
-	const bool bCadence = field && frameStartTime != INVALID_TIME && CadenceActive() && !m_renderRect.IsRectEmpty();
+	const bool bCadence = field && frameStartTime != INVALID_TIME && (CadenceActive() || FgEvery() > 0) && !m_renderRect.IsRectEmpty();
 	if (bCadence && !m_bCadenceWasActive) {
 		CadenceReset();   // the last picture it kept may be from long before
 	}
 	m_bCadenceWasActive = bCadence;
 	if (bCadence) {
 		m_DlssStageTimes.Begin(m_pDeviceContext, CGpuStageTimes::Cadence);
-		CadenceTakePicture(pBackBuffer);
+		CadenceTakePicture(pDrawTarget);
 		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Cadence);
 	}
 
 	m_DlssStageTimes.EndFrame(m_pDeviceContext);   // nothing to do when no set is open
 
-	DrawOverlays(pBackBuffer, hr);
+	DrawOverlays(pDrawTarget, hr);
 
 #if 0
 	{ // Tearing test (very non-optimal implementation, use only for tests)
@@ -3848,6 +3942,8 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	// (CPresentSchedule). It is what "render ahead" has become: every picture asked for
 	// early and presented for a refresh chosen in advance, whatever drew it.
 	CPresentSchedule::Plan plan;
+	int nFrames = 0;                  // the frame generation's for this picture (ChooseFrames)
+	long long tickPictureDue = 0;
 	if (bTimed && m_bDlssRenderAhead) {
 		ReadPresentSchedule();
 		CRefTime rtNow;
@@ -3862,8 +3958,16 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 			const double drawMs = std::max((double)(tickNow - (long long)tick1) * 1000.0 / GetPreciseTicksPerSecond(),
 				m_RenderAhead.MaxLatencyMs());
 			// What a made picture would take now, with the margin CadencePresentMade allows it.
-			m_PresentSchedule.SetMadeMs(m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade && m_bCadenceMakeReady ? CadenceEchoMs() + 1.0 : 0.0);
-			plan = m_PresentSchedule.Choose(tickNow, tickDue, frameMs, drawMs);
+			m_PresentSchedule.SetMadeMs(CadenceSlips() == CADENCE_SLIPS_OnCutOrMade && m_FrameMaker.Ready() ? m_FrameMaker.MadeMs() + 1.0 : 0.0);
+			// The frame generation's frames once the film has settled; Choose's plan until then,
+			// and wherever it has nothing to make, which the screen's rate says.
+			m_PresentSchedule.SetFrameGeneration(FgEvery());
+			m_PresentSchedule.SetFrameQueueMost((int)m_flipBuffers - 3);   // one shown, one drawn into, one waiting anyhow
+			m_PresentSchedule.SetCadenceSlips(CadenceSlips());
+			nFrames = field ? m_PresentSchedule.ChooseFrames(tickNow, tickDue, frameMs, m_fgFrames, kMaxFrames) : 0;
+			tickPictureDue = tickDue;
+			plan = nFrames > 0 ? m_fgFrames[nFrames - 1] : m_PresentSchedule.Choose(tickNow, tickDue, frameMs, drawMs);
+			SetFrameLatency(nFrames > 0 ? 1 + m_PresentSchedule.FrameQueue() : 1);
 			CadenceUpdateAhead();
 			// A second field belongs to its sample, and the sample is all that can be left out.
 			if (plan.bSkipNext && !m_bDoubleFrames) {
@@ -3880,6 +3984,41 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		traced.tickTarget = plan.tickRefresh;
 		traced.tickStamp = plan.tickStamp;
 		traced.tickDue = plan.tickDue;
+	}
+
+	// The frame generation: the frame held from the picture before on its refresh, the GPU drawing
+	// this one meanwhile, then this picture's own frames, the last of them held in turn
+	// (FgPresentFrames). Render presents nothing more.
+	if (nFrames > 0) {
+		m_bCadenceMadeQueued = false;
+		ID3D11Texture2D* pDrawn = pDrawTarget;
+		if (pDrawn == pBackBuffer.p) {
+			// Nowhere to draw beside the back buffer: a copy of it, which the frames are taken from.
+			D3D11_TEXTURE2D_DESC bb = {};
+			pBackBuffer->GetDesc(&bb);
+			if (FAILED(m_TexCadenceKeep.CheckCreate(m_pDevice, bb.Format, bb.Width, bb.Height, Tex2D_Default))) {
+				return E_FAIL;
+			}
+			m_pDeviceContext->CopyResource(m_TexCadenceKeep.pTexture, pBackBuffer);
+			pDrawn = m_TexCadenceKeep.pTexture;
+		}
+		FgJudge();
+		if ((m_bFgHeld && !FgPresentHeld(pBackBuffer, bTrace)) || !pBackBuffer
+				|| !FgPresentFrames(nFrames, pBackBuffer, pDrawn, tickPictureDue, bTrace, traced)) {
+			return E_FAIL;
+		}
+		m_RenderStats.presentticks = GetPreciseTick() - tick3;
+		m_presentWaitTicks = 0;
+		ReadPresentSchedule();
+		return hr;
+	}
+	// Not the frame generation's, or no longer: a frame still held goes first, and this picture
+	// into the back buffer it was drawn beside.
+	if (pDrawTarget != pBackBuffer.p) {
+		if (m_bFgHeld && !FgPresentHeld(pBackBuffer, bTrace)) {
+			return E_FAIL;
+		}
+		m_pDeviceContext->CopyResource(pBackBuffer, pDrawTarget);
 	}
 
 	if (plan.bValid && plan.bDrop) {
@@ -4161,7 +4300,7 @@ void CDX11VideoProcessor::UpdateTexures()
 		// The stabilizer follows the working size, and motion vectors of another
 		// size must not sit in the parameter block when the feature is created.
 		// DlssNRPass makes a new one.
-		if (m_DlssStabilizer.IsCreated() && !m_DlssStabilizer.Matches(ww, wh, false, DlssNRFlow())) {
+		if (m_DlssStabilizer.IsCreated() && !m_DlssStabilizer.MatchesSteadying(ww, wh)) {
 			ReleaseDlssNRTextures(false);
 		}
 
@@ -4712,8 +4851,15 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		pInputTexture = &m_TexSrcVideo;
 	}
 
+	// The motion of this picture, once, for everything after that wants it, on the first
+	// picture of the chain in RGB (CMotionStage). A snapshot for the player is not the film.
+	if (bAllowDlss && pInputTexture) {
+		MeasureMotion(pInputTexture, rSrc, rotation, dstRect);
+	}
+
 	const bool bDlssHere = m_bDlssNRActive && bAllowDlss && !m_bDlssNRAfterUpscale;
 	if (bDlssHere && pInputTexture) {
+		m_motionPlaceNR = CMotionStage::Place{};   // the stage's own picture
 		Tex2D_t* pDlssResult = nullptr;
 		if (S_OK == DlssNRPass(pInputTexture, rSrc, &pDlssResult) && pDlssResult) {
 			pInputTexture = pDlssResult;
@@ -4837,6 +4983,8 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		const auto DlaaStep = [&]() {
 			StepSetting();
 			Tex2D_t* pDlaa = nullptr;
+			m_motionPlaceSR = CMotionStage::Place::Of(m_MotionStage.Width(), m_MotionStage.Height(), dstRect, rect,
+				(UINT)rect.Width(), (UINT)rect.Height(), m_motionRotation, m_bMotionFlip);
 			if (m_bDlaaAfterActive && bAllowDlss && S_OK == DlaaAfterScalingPass(pInputTexture, rect, &pDlaa) && pDlaa) {
 				const CRect rDlaa(0, 0, pDlaa->desc.Width, pDlaa->desc.Height);
 				hr = TextureCopyRect(*pDlaa, pRT, rDlaa, rect, m_pPS_Simple, nullptr, 0, false);
@@ -4854,6 +5002,8 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 
 		if (m_bDlssNRActive && bAllowDlss && m_bDlssNRAfterUpscale) {
 			StepSetting();
+			m_motionPlaceNR = CMotionStage::Place::Of(m_MotionStage.Width(), m_MotionStage.Height(), dstRect, rect,
+				m_TexDlssOut.desc.Width, m_TexDlssOut.desc.Height, m_motionRotation, m_bMotionFlip);
 			Tex2D_t* pDlssResult = nullptr;
 			if (S_OK == DlssNRPass(pInputTexture, rect, &pDlssResult) && pDlssResult) {
 				// The network writes into its own shared texture, so the result
@@ -5495,9 +5645,14 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		}
 		m_DlssParams = newParams;
 		// Nor does the stabilizer: DlssNRPass creates, changes or drops it on
-		// the next picture.
+		// the next picture. Nor the motion: MeasureMotion makes Optical Flow anew at
+		// another size, and every consumer asks its vectors in the shape it is told.
 		m_iDlssNRStabilizer    = config.iDlssNRStabilizer;
 		m_iDlssNRFlowDivider   = config.iDlssNRFlowDivider;
+		m_iMotionDlss          = config.iMotionDlss;
+		m_iMotionMade          = config.iMotionMade;
+		m_bMotionEdgeAegis     = config.bMotionEdgeAegis;
+		m_bMotionEdgeAegisHalf = config.bMotionEdgeAegisHalf;
 
 		// Only a different DLL justifies tearing the whole session down.
 		if (m_strDlssNRDllPath != config.szDlssNRDllPath) {
@@ -5598,19 +5753,46 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		m_RenderAhead.Reset();
 		m_DlssNRTimes.Reset();
 	}
+	bool bScreenWanted = false;   // what the frame generation wants of the screen may have changed
+	bool changeBuffers = false;   // and of the swap chain
 	if (m_bDlssRenderAhead != bRenderAheadBefore) {
 		// So does the step the pictures were keeping, and the line that says how they are timed.
 		m_PresentSchedule.Flush();
 		m_bScheduled = false;
 		UpdateStatsPresent();
+		bScreenWanted = true;
 	}
 	m_bSwapChainRenew = config.bSwapChainRenew;   // read at the next stuck flip
 	if (config.iCadenceSlips != m_iCadenceSlips) {
 		// The pictures keep the cadence they have; only where its next slip goes changes.
 		m_iCadenceSlips = config.iCadenceSlips;
-		m_PresentSchedule.SetCadenceSlips(m_iCadenceSlips);
+		m_PresentSchedule.SetCadenceSlips(CadenceSlips());
 		CadenceReset();
 		UpdateStatsPresent();
+	}
+	if (config.iFrameGen != m_iFrameGen || config.iFrameGenTarget != m_iFrameGenTarget
+			|| config.iFrameGenVfgQuality != m_iFrameGenVfgQuality) {
+		// Another generator, or VFG's model, is told the frame maker at the next picture, and the
+		// schedule takes the new rate from the picture shown next.
+		if (config.iFrameGen != m_iFrameGen || config.iFrameGenVfgQuality != m_iFrameGenVfgQuality) {
+			m_bMadeGeneratorSet = false;
+		}
+		changeBuffers = (m_iFrameGen == FRAMEGEN_Off) != (config.iFrameGen == FRAMEGEN_Off);
+		m_iFrameGen = config.iFrameGen;
+		m_iFrameGenTarget = config.iFrameGenTarget;
+		m_iFrameGenVfgQuality = config.iFrameGenVfgQuality;
+		m_PresentSchedule.SetCadenceSlips(CadenceSlips());
+		CadenceReset();
+		UpdateStatsPresent();
+		bScreenWanted = true;
+	}
+	if (bScreenWanted) {
+		// The screen follows at once while a film is open, on a thread of its own: this one holds
+		// the renderer's lock.
+		FgWantScreen();
+		if (m_pFilter->m_filterState != State_Stopped) {
+			ScreenRate::SettleSoon(0);
+		}
 	}
 
 	if (config.iTexFormat != m_iTexFormat) {
@@ -5881,6 +6063,10 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 		}
 	}
 
+	if (changeBuffers && m_pDXGISwapChain1 && m_flipBuffers && !m_bFlipHdr) {
+		InitSwapChain(false);   // HDR output's six are one short at 120 Hz alone, and kept
+	}
+
 	if (changeVP) {
 		InitMediaType(&m_pFilter->m_inputMT);
 		if (m_bVPUseRTXVideoHDR || m_bVPRTXVideoHDR) {
@@ -6016,7 +6202,7 @@ void CDX11VideoProcessor::Flush()
 		m_tickDlssNRRecover = GetPreciseTick();
 	}
 	m_DlssSR.RequestReset();
-	m_DlssSRMotion.Reset();
+	m_MotionStage.Reset();
 
 	m_DoviExtensionMetadata = {};
 	m_lastDoViDynamicConstantsBuffer = {};
@@ -6153,7 +6339,9 @@ void CDX11VideoProcessor::UpdateStatsPresent()
 				m_strStatsPresent.append(L"\nFrame sync    : a refresh chosen for each picture");
 				// Where the cadence slips (iCadenceSlips), within the 80 columns of the rules: the
 				// pipeline's EchoFG line says why there are no interpolated frames, when there are none.
-				if (m_iCadenceSlips == CADENCE_SLIPS_OnCut || (m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade && m_bCadenceMakeFailed)) {
+				if (FgAsked() > 0) {
+					m_strStatsPresent.append(L", hiccups interpolated");
+				} else if (m_iCadenceSlips == CADENCE_SLIPS_OnCut || (m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade && m_FrameMaker.Failed())) {
 					m_strStatsPresent.append(L", hiccups hidden");
 				} else if (m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
 					m_strStatsPresent.append(L", hiccups hidden/interpolated");

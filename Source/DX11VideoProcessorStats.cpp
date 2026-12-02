@@ -30,6 +30,7 @@
 #include "VideoRenderer.h"
 #include "DX11VideoProcessor.h"
 #include "DX11VideoProcessorShared.h"
+#include "FrameGen/ScreenRate.h"
 #include "Shaders.h"
 
 // The statistics follow a picture: what comes in, each step it goes through in the
@@ -151,8 +152,11 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 
 	// The artifact removal, on the decoded planes as the sample is copied; asked for
 	// and not done, it says why.
+	// Its time only while it does something: a logo to hide, or one being looked for. With none
+	// yet it read "none yet: Find the logo  0.0", a step that cost nothing and said little.
 	if (m_bHideLogo) {
-		Step(L"Logo", m_bLogoActive ? m_Logo.Status() : m_strLogoWhyNot, Ms(CGpuStageTimes::Logo));
+		const bool bWorks = m_bLogoActive && (m_Logo.HasLogo() || m_Logo.Working());
+		Step(L"Logo", m_bLogoActive ? m_Logo.Status() : m_strLogoWhyNot, bWorks ? Ms(CGpuStageTimes::Logo) : -1.0);
 	}
 	if (m_iDeblock != DEBLOCK_Off || m_bDeband) {
 		Step(L"Artifacts", m_strCleanStatus, Sum(Ms(CGpuStageTimes::Deblock), Ms(CGpuStageTimes::Deband)));
@@ -202,6 +206,51 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		Step(L"Convert", text, Ms(CGpuStageTimes::ShaderConvert));
 	}
 
+	// The motion, all of it on this one line: measured once on this picture for everything
+	// after it that wants it (CMotionStage), with the shape each takes, and its time; and where
+	// the pictures made stand on motion of their own -- NVIDIA VFG's, or EchoStorm's on the
+	// pair -- that too, measured as they are made and in their time. It was said on the frame
+	// generation's line, and under DLSS SR and the DLAA after scaling once more, so that what
+	// the chain measured was in three places and VFG's was in none.
+	//
+	// The motion measured on the pair is timed apart from the picture made from it
+	// (CFrameMaker::PairMotionMs), and its time is here. With the frame generation it is measured
+	// once a picture of the film, as the stage is, and counted in the total; for a cadence slip,
+	// once in a while, and not counted, as the interpolated frame is not.
+	{
+		std::wstring text;
+		double ms = -1;        // shown
+		double counted = -1;   // of it, in the total
+		if (m_MotionStage.IsCreated() && !m_strMotion.empty()) {
+			text = m_strMotion;
+			ms = counted = Ms(CGpuStageTimes::Motion);
+		}
+		const bool bFG = FgEvery() > 0;
+		if ((bFG || CadenceSlips() == CADENCE_SLIPS_OnCutOrMade) && m_FrameMaker.Ready()) {
+			if (const std::wstring made = m_FrameMaker.MotionText(); !made.empty()) {
+				text += text.empty() ? L"" : L"; ";
+				text += made;
+				if (const double pairMs = m_FrameMaker.PairMotionMs(); pairMs >= 0) {
+					if (bFG) {
+						ms = counted = Sum(counted, pairMs);
+					} else if (ms < 0) {
+						ms = pairMs;
+						text += L", not in the total";
+					} else {
+						text += std::format(L", {:.1f} ms not in the total", pairMs);
+					}
+				}
+			}
+		}
+		if (!text.empty()) {
+			Line(std::format(L"{} Motion", ++step), text, ms, false);
+			if (counted >= 0) {
+				total += counted;
+				bTimed = true;
+			}
+		}
+	}
+
 	// DLSS 5 NR where it runs: at the source's size before the resizing, or after it.
 	// A session that is not running says why, where it would have run.
 	const auto DlssNRSteps = [&](bool bAfterUpscale) {
@@ -234,9 +283,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		}
 		if (m_iDlssNRStabilizer > 0) {
 			SubStep(L"stabilizer", std::format(L"{}, {}{}", m_iDlssNRStabilizer,
-				m_DlssStabilizer.IsCreated() ? m_DlssStabilizer.GetStatusLine() : std::wstring(L"not started"),
-				m_DlssStabilizer.GetMotionVectors() ? L", vectors to DLSS" : L""),
-				Sum(Ms(CGpuStageTimes::NRMotion), Ms(CGpuStageTimes::NRStabilize)));
+				!m_DlssStabilizer.IsCreated() ? std::wstring(L"not started")
+					: m_MotionStage.HasFlow() ? std::wstring(L"on the shared motion") : m_MotionStage.GetStatusLine(),
+				m_pDlssNRVectorsGiven ? L", vectors to DLSS" : L""),
+				Ms(CGpuStageTimes::NRStabilize));
 		}
 	};
 	DlssNRSteps(false);
@@ -336,7 +386,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		}
 		Step(L"Scaling", text, Sum(extra, Ms(CGpuStageTimes::Resize)));
 		if (bDlssSR && !m_strDlssSRMotion.empty()) {
-			SubStep(L"motion", m_strDlssSRMotion, Ms(CGpuStageTimes::SRMotion));
+			SubStep(L"motion", m_strDlssSRMotion, -1);   // only when it has none: the Motion step says which it has
 		} else if (m_bDlssSR && !bDlssSR) {
 			// Ticked and not enlarging: why, or that nothing needed enlarging.
 			SubStep(L"DLSS SR", m_DlssSR.GetStatsLine(), -1);
@@ -358,7 +408,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			Step(L"DLAA", std::format(L"DLSS SR {} at {}x{}", space == std::wstring::npos ? sr : sr.substr(space + 1),
 				pOut->desc.Width, pOut->desc.Height), Ms(CGpuStageTimes::SR));
 			if (!m_strDlssSRMotion.empty()) {
-				SubStep(L"motion", m_strDlssSRMotion, Ms(CGpuStageTimes::SRMotion));
+				SubStep(L"motion", m_strDlssSRMotion, -1);
 			}
 		} else {
 			Step(L"DLAA", DlssSRSupportedHere() ? m_DlssSR.GetStatsLine() : std::wstring(L"not available on this adapter"), -1);
@@ -413,30 +463,90 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	// slip may come, and the interpolated frame made for one no scene change came in time
 	// for. That one is made every few seconds and not for every picture: its time is
 	// EchoFG's own, timed on the GPU and brought to the GPU's pace of the moment (the median
-	// of the last five, which decides whether one is made), and is not in the total.
-	if (m_iCadenceSlips != CADENCE_SLIPS_Off && (m_PresentSchedule.SlipsPlaced() || Ms(CGpuStageTimes::Cadence) >= 0)) {
+	// of the last five), and is not in the total. The motion it stands on, where it was
+	// measured on the pair, is on the Motion step; what decides whether one is made is the
+	// two together (CFrameMaker::MadeMs).
+	const int cadenceSlips = CadenceSlips();
+	if (cadenceSlips != CADENCE_SLIPS_Off && (m_PresentSchedule.SlipsPlaced() || Ms(CGpuStageTimes::Cadence) >= 0)) {
 		Step(L"Cadence", L"picture copied, scene change detector", Ms(CGpuStageTimes::Cadence));
-		if (m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
+		if (cadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
 			std::wstring text;
 			double ms = -1;
-			if (m_bCadenceMakeFailed) {
+			if (m_FrameMaker.Failed()) {
 				text = L"no interpolated frames here (feature level 11_1)";
-			} else if (!m_cadenceEchoCount) {
+			} else if (!m_FrameMaker.TimedCount()) {
 				text = L"interpolated frame, not timed yet";
 			} else {
-				text = std::format(L"interpolated frame {}x{}, not in the total",
-					m_cadenceRect.Width(), m_cadenceRect.Height());
-				ms = CadenceEchoMs();
+				text = std::format(L"interpolated frame {}x{}, not in the total", m_FrameMaker.Width(), m_FrameMaker.Height());
+				ms = m_FrameMaker.SynthMs();
 			}
-			Line(L"    EchoFG", text, ms, false);
+			// Asked for VFG: EchoFG until its model is loaded, and for good where it cannot be.
+			const bool bVfg = m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && m_FrameMaker.VfgReady();
+			if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && !bVfg) {
+				const std::wstring why = m_FrameMaker.VfgStatus();
+				text += std::format(L"; VFG {}", why.empty() ? std::wstring(L"not started") : why);
+			}
+			Line(bVfg ? L"    VFG" : L"    EchoFG", text, ms, false);
 		}
 	}
 
+	// The frame generation: who makes the pictures and what one costs the GPU (made once for
+	// several refreshes, not in the total), the rate held, and what could not be made. EchoFG's
+	// is the picture alone: the motion measured on the pair for it is on the Motion step.
+	if (const int every = FgEvery(); every > 0) {
+		std::wstring who;
+		if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && m_FrameMaker.VfgReady()) {
+			who = L"NVIDIA VFG, " + m_FrameMaker.VfgStatus();
+		} else {
+			who = L"EchoFG";
+			if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg) {
+				const std::wstring why = m_FrameMaker.VfgStatus();
+				who += std::format(L" (VFG {})", why.empty() ? std::wstring(L"not started") : why);
+			} else if (m_FrameMaker.SteppedOffVfg()) {
+				who += L" (VFG's low model is too slow here)";
+			}
+		}
+		const double hz = m_dRefreshPeriodMs > 0 ? 1000.0 / m_dRefreshPeriodMs : 0.0;
+		const ScreenRate::State screen = ScreenRate::Now();
+		const std::wstring rate = screen.target <= 0 ? std::wstring(L"every refresh")
+			: screen.bNone ? std::format(L"no {} Hz mode, every refresh", screen.target)
+			: every == 1 ? std::format(L"target {}", screen.target)
+			: std::format(L"target {}, {:.0f} Hz: every {}", screen.target, hz, every);
+		Line(L"  Frame gen", std::format(L"{}, {}", who, rate), m_FrameMaker.TimedCount() ? m_FrameMaker.SynthMs() : -1.0, false);
+		Line(L"    pictures", std::format(L"{} made, {} cuts, {} no time, {} skipped",
+			m_PresentSchedule.FramesMade(), m_PresentSchedule.FramesAtCut(), m_PresentSchedule.FramesNotMade(), m_PresentSchedule.FramesLate()),
+			-1, false);
+		// The player's own display mode, which the target took the place of.
+		if (screen.askedHz > 0) {
+			Line(L"    screen", std::format(L"{:.0f} Hz, the player asked for {} Hz", hz, screen.askedHz), -1, false);
+		}
+	} else if (const int asked = FgAsked(); asked > 0 && FgNothingBetween(asked)) {
+		// Asked for, and no refresh between two pictures: the screen at the film's own rate. Said,
+		// since nothing else on the screen does.
+		const double hz = 1000.0 / m_dRefreshPeriodMs;
+		const double filmMs = m_pFilter->m_FrameStats.GetAverageFrameDuration() / 10000.0 / (m_bDoubleFrames ? 2 : 1);
+		Line(L"  Frame gen", std::format(L"nothing to make: {:.3f} fps on {:.3f} Hz{}", 1000.0 / filmMs, hz,
+			asked == 1 ? std::wstring(L", every refresh has its picture") : std::format(L", every {}", asked)), -1.0, false);
+	}
+
 	// What the steps cost together, against the time a picture lasts: the first thing
-	// to look at when pictures come late.
+	// to look at when pictures come late. With the frame generation, the pictures made in a
+	// frame's time as well -- as many as it has refreshes but one, each at what one costs now --
+	// which the drawn picture's total left out, and which are most of what the GPU does then:
+	// 12.6 ms drawn and 1.5 pictures of 10.8 at 60 Hz read as a GPU with two thirds to spare.
+	// The motion EchoFG's pictures stand on is measured once a picture of the film, and is in the
+	// drawn picture's part with the Motion step; each made picture is the picture alone.
 	const double frameMs = m_pFilter->m_FrameStats.GetAverageFrameDuration() / 10000.0 / (m_bDoubleFrames ? 2 : 1);
 	if (bTimed) {
-		Line(L"  Total", frameMs > 0 ? std::format(L"for a frame of {:.1f} ms", frameMs) : std::wstring(), total, false);
+		const int every = FgEvery();
+		const double made = every > 0 && m_dRefreshPeriodMs > 0 && frameMs > 0 ? frameMs / (m_dRefreshPeriodMs * every) - 1.0 : 0.0;
+		if (made > 0.0 && m_FrameMaker.TimedCount() > 0) {
+			const double madeMs = m_FrameMaker.SynthMs();
+			Line(L"  Total", std::format(L"{:.1f} drawn + {:.1f} x {:.1f} made, for a frame of {:.1f} ms", total, made, madeMs, frameMs),
+				total + made * madeMs, false);
+		} else {
+			Line(L"  Total", frameMs > 0 ? std::format(L"for a frame of {:.1f} ms", frameMs) : std::wstring(), total, false);
+		}
 	}
 
 	// What becomes of HDR is not a pass of its own, so it has no number and no time and
@@ -555,7 +665,13 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 
 	str.append(m_strStatsPresent);   // the swap chain, and what times each Present
 
-	str += std::format(L"\nSync offset   : {:+6.1f} ms", m_RenderStats.syncoffset / 10000.0);
+	// The Sync offset is where the picture was meant to go; On screen, where DXGI saw it go. With
+	// the second known, the first says nothing the second does not.
+	const bool bDiscardUnscheduled = m_bDlssRenderAhead && m_UsedSwapEffect == DXGI_SWAP_EFFECT_DISCARD && m_pFilter->m_filterState == State_Running;
+	const bool bOnScreenKnown = m_bScheduled ? m_PresentSchedule.ShownKnown() : (!bDiscardUnscheduled && m_bOnScreenKnown);
+	if (!bOnScreenKnown) {
+		str += std::format(L"\nSync offset   : {:+6.1f} ms", m_RenderStats.syncoffset / 10000.0);
+	}
 	if (m_bScheduled) {
 		// The Sync offset above is then the refresh chosen against the picture's time.
 		// This line is what DXGI reported of a picture already shown, which is the
@@ -573,16 +689,24 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		// a refresh more -- with how many of those had an interpolated frame that came too
 		// late to be shown. "Elsewhere" read as a place on the screen, and "7 not (6
 		// interpolated)" as a picture lost, the one left to be worked out.
-		if (m_iCadenceSlips != CADENCE_SLIPS_Off && !m_PresentSchedule.SlipsPlaced()
+		const int cadenceSlips = CadenceSlips();
+		// Nothing owed -- 24 fps at 60Hz, 25 at 50Hz, a film at the screen's own rate -- is no line.
+		if (FgEvery() > 0) {
+			// The frame generation's own (CPresentSchedule::ChooseFrames): each taken by the pictures
+			// made, none seen.
+			if (m_PresentSchedule.FrameSlipsOwed() || m_PresentSchedule.FrameSlips()) {
+				str += std::format(L"\nHiccups       : {} interpolated", m_PresentSchedule.FrameSlips());
+			}
+		} else
+		if (cadenceSlips != CADENCE_SLIPS_Off && !m_PresentSchedule.SlipsPlaced()
 				&& !m_PresentSchedule.SlipsOnCut() && !m_PresentSchedule.SlipsForced()) {
-			// 24 fps at 60Hz, 25 at 50Hz, a film at the screen's own rate: nothing owed often
-			// enough to be watched for (CPresentSchedule::kSlipsOften), nothing copied.
-			str += L"\nHiccups       : none owed at this rate";
-		} else if (m_iCadenceSlips != CADENCE_SLIPS_Off) {
+			// Nothing owed often enough to be watched for (CPresentSchedule::kSlipsOften), nothing
+			// copied.
+		} else if (cadenceSlips != CADENCE_SLIPS_Off) {
 			// Short enough for three-digit counts, two hours of film, within the box.
 			const unsigned forced = m_PresentSchedule.SlipsForced();
 			str += std::format(L"\nHiccups       : {} on scene changes", m_PresentSchedule.SlipsOnCut());
-			if (m_iCadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
+			if (cadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
 				// A made picture is presented before the drawn one that counts its slip: for that
 				// moment the made ones are one ahead.
 				const unsigned made = std::min(m_PresentSchedule.MadeShown(), forced);
@@ -596,7 +720,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			}
 		}
 	} else
-	if (m_bDlssRenderAhead && m_UsedSwapEffect == DXGI_SWAP_EFFECT_DISCARD && m_pFilter->m_filterState == State_Running) {
+	if (bDiscardUnscheduled) {
 		// Worth saying, since the remedy is one setting away: the Discard swap effect
 		// keeps no account of the refreshes, and without it no refresh can be chosen.
 		str += L"\nOn screen     : not scheduled (Swap effect: Discard)";

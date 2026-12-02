@@ -32,7 +32,8 @@
 #define IDD_SECTION_HDR                 4007
 #define IDD_SECTION_PRESENT             4008
 #define IDD_SECTION_PRESETS             4009
-// 4010 is the frame generation branch's
+// The frame generation's tab, in the number the frame generation branch had for its own
+#define IDD_SECTION_FRAMEGEN            4010
 #define IDD_SECTION_HDRCURVE            4012
 #define IDS_SETTINGSPAGE_TITLE          4011
 #define IDF_DITHER_32X32_FLOAT16        401
@@ -206,8 +207,10 @@
 #define IDF_CS_11_ECHO_FIX_TILES        2107
 #define IDF_CS_11_ECHO_FIX_DECIDE       2108
 #define IDF_CS_11_ECHO_FIX_APPLY        2109
-// EchoFG, EchoStorm's frame synthesis (Source/FrameGen/echo/EchoSynth11.cpp); 2110 is the
-// frame generation branch's
+// A consumer's view of the shared motion (Source/Motion/MotionStage.cpp), in the number the
+// frame generation branch had for its own motion, which it will never bring here
+#define IDF_PS_11_MOTION_VIEW           2110
+// EchoFG, EchoStorm's frame synthesis (Source/FrameGen/echo/EchoSynth11.cpp)
 #define IDF_CS_11_ECHO_SYNTH_CLEAR      2111
 #define IDF_CS_11_ECHO_SYNTH_ERR0       2112
 #define IDF_CS_11_ECHO_SYNTH_BOX5       2113
@@ -221,6 +224,13 @@
 #define IDF_CS_11_ECHO_SYNTH_MARKLARGE  2121
 #define IDF_CS_11_ECHO_SYNTH_MARKUPDATE 2122
 #define IDF_CS_11_ECHO_SYNTH_GRAINSTAT  2123
+// Edge Aegis, Veyra's FlowRefine and FlowFill on EchoFG's vectors (Source/FrameGen/EdgeAegis.cpp)
+#define IDF_CS_11_EDGE_REFINE           2124
+#define IDF_CS_11_EDGE_FILL             2125
+#define IDF_CS_11_EDGE_LUMA             2126
+#define IDF_CS_11_EDGE_DOWN             2127
+#define IDF_CS_11_EDGE_VECDOWN          2128
+#define IDF_CS_11_EDGE_UP               2129
 #define IDC_EDIT1                       1001
 #define IDC_EDIT2                       1002
 #define IDC_EDIT_DISPLAYMAX             1003
@@ -429,7 +439,18 @@
 #define IDC_LOGO_MARGIN_TEXT               1368
 #define IDC_STATIC_LOGO_LIST               1369
 #define IDC_LOGO_LIST                      1370
-// 1371-1380 are the frame generation branch's
+// The frame generation's tab, in the frame generation branch's 1371-1380
+#define IDC_FRAMEGEN_GROUP                 1371
+#define IDC_STATIC_FRAMEGEN                1372
+#define IDC_FRAMEGEN                       1373
+#define IDC_STATIC_FRAMEGEN_TARGET         1374
+#define IDC_FRAMEGEN_TARGET                1375
+#define IDC_FRAMEGEN_TARGET_NOTE           1376
+#define IDC_FRAMEGEN_STATUS                1377
+#define IDC_STATIC_FRAMEGEN_NOTE           1378
+// Its motion vectors' group, the last two of that range, then the second band.
+#define IDC_MOTION_GROUP                   1379
+#define IDC_STATIC_MOTION_NOTE             1380
 #define IDC_CADENCE_CUT                    1381
 #define IDC_CADENCE_MADE                   1382
 #define IDC_SWAPCHAIN_RENEW                1383
@@ -439,7 +460,8 @@
 #define IDC_DLAA_AFTER                     1387
 #define IDC_STATIC_DLAA_AFTER_NOTE         1388
 #define IDC_DLAA_AFTER_NR                  1389
-#define IDC_DLAA_AFTER_GROUP               1390
+// The DLAA after scaling's box had this number; it is in DLSS Super Resolution's now.
+#define IDC_MOTION_EDGE_AEGIS              1390
 // The HDR curve's tab (Source/HdrCurve.h): 1391-1399, then the numbers left free below,
 // 1293-1299, 1223, 1234-1236 and 1264. The labels have numbers so that they grey with
 // their boxes.
@@ -470,6 +492,14 @@
 #define IDC_HDRCURVE_TUNE_MOD              4022
 #define IDC_HDRCURVE_TUNE_KEY              4023
 #define IDC_STATIC_HDRCURVE_TUNE_NOTE      4024
+#define IDC_STATIC_MOTION_DLSS             4025
+#define IDC_MOTION_DLSS                    4026
+#define IDC_STATIC_MOTION_MADE             4027
+#define IDC_MOTION_MADE                    4028
+#define IDC_STATIC_DLSSNR_MOTION           4029
+#define IDC_STATIC_FRAMEGEN_VFG            4030
+#define IDC_FRAMEGEN_VFG                   4031
+#define IDC_MOTION_EDGE_AEGIS_HALF         4032
 #define IDC_STATIC_SDRTM                1066
 #define IDC_COMBO_SDRTM                 1067
 #define IDC_STATIC_DVTM                 1068

@@ -65,6 +65,15 @@ struct Greying {
 	bool bDlaaAfterNRBox;    // "Run it after DLSS 5 NR"
 	bool bHdrCurveBox;       // "Adjust the light of HDR pictures"
 	bool bHdrCurveValues;    // its preset, strength and values
+	bool bFrameGenList;      // Frame generation, and its label
+	bool bFrameGenTarget;    // its target rate, and its label and note
+	bool bFrameGenVfg;       // NVIDIA VFG's model, and its label
+	bool bCadenceSlips;      // the Presentation tab's two hiccup boxes
+	bool bMotionDlss;        // the vectors DLSS is given, and their label
+	bool bMotionMade;        // what EchoFG's pictures stand on, and its label
+	bool bMotionEdgeAegis;   // Edge Aegis on EchoStorm's vectors
+	bool bMotionEdgeAegisHalf;   // and its half resolution on 4K pictures
+	bool bMotionResolution;  // the motion vectors' resolution, its label and value
 };
 
 inline Greying GreyingFor(const Settings_t& s, bool bWin8, bool bWin10, bool bDoViNow)
@@ -135,5 +144,28 @@ inline Greying GreyingFor(const Settings_t& s, bool bWin8, bool bWin10, bool bDo
 	// and does nothing to one that leaves in SDR.
 	g.bHdrCurveBox = s.bUseD3D11 && bWin10;
 	g.bHdrCurveValues = g.bHdrCurveBox && s.bHdrCurve;
+
+	// The frame generation shows every refresh its own picture, which render ahead's schedule
+	// places, on Direct3D 11. With it on, no cadence slips at all: the two boxes that place
+	// them have nothing to place. They stay render ahead's otherwise, as before.
+	const bool bRenderAhead = s.bUseD3D11 && s.bDlssRenderAhead;
+	g.bFrameGenList = bRenderAhead;
+	g.bFrameGenTarget = bRenderAhead && s.iFrameGen != FRAMEGEN_Off;
+	g.bFrameGenVfg = bRenderAhead && (s.iFrameGen == FRAMEGEN_Auto || s.iFrameGen == FRAMEGEN_Vfg);
+	g.bCadenceSlips = bRenderAhead && s.iFrameGen == FRAMEGEN_Off;
+
+	// The motion vectors, measured once for all who take them (MeasureMotion): DLSS's with any
+	// DLSS step asked for; EchoFG's where EchoFG may make pictures -- the frame generation
+	// unless NVIDIA VFG alone is asked for, or with it off the hiccups' made pictures, Edge Aegis
+	// and EchoStorm's size included. The resolution with either, and with VFG, which measures its
+	// own motion at it too.
+	g.bMotionDlss = s.bUseD3D11 && (s.bDlssNR || s.bDlssSR || s.bDlaaAfterScaling);
+	g.bMotionMade = bRenderAhead && (s.iFrameGen == FRAMEGEN_Auto || s.iFrameGen == FRAMEGEN_EchoFG
+		|| (s.iFrameGen == FRAMEGEN_Off && s.iCadenceSlips == CADENCE_SLIPS_OnCutOrMade));
+	// Edge Aegis is for EchoStorm's vectors, and is live with them asked for; Optical Flow's are
+	// taken as they are.
+	g.bMotionEdgeAegis = g.bMotionMade && s.iMotionMade == MOTION_MADE_EchoStorm;
+	g.bMotionEdgeAegisHalf = g.bMotionEdgeAegis && s.bMotionEdgeAegis;
+	g.bMotionResolution = g.bMotionDlss || g.bMotionMade || g.bFrameGenVfg;
 	return g;
 }

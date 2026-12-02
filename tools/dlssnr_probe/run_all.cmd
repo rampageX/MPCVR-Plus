@@ -46,6 +46,9 @@ REM stabilizer's port check never reached a report. The stabilizer's own default
 REM are Windows wallpapers the HTPC does not have: it measures on the film frame.
 CALL :Run "the DLSS passes against the harness" "dlssnr_harness.exe --tsrport --nomodels"
 CALL :Run "the stabilizer against the harness"  "dlssnr_harness.exe --tstabport --timage" "%REF%"
+REM The motion measured once for every consumer, against each one's own: the same vectors
+REM where they must be, no worse elsewhere, and the view of a turned screen.
+CALL :Run "the motion measured once for everyone" "dlssnr_harness.exe --tmotionshare --nonr"
 CALL :Run "the prescalers against the harness" "dlssnr_harness.exe --tmpvport --nonr --nomodels"
 CALL :Run "the pipeline"                       "dlssnr_harness.exe --tpipeline --nonr --nomodels"
 CALL :Run "upscalers on film"                  "dlssnr_harness.exe --tupscale --nonr --nomodels"
@@ -68,6 +71,9 @@ REM The cadence slips: the schedule against a simulated screen, and the picture 
 REM a slip no cut came in time for, against EchoStorm's own where its code is at hand.
 CALL :Run "the cadence slips' schedule"        "dlssnr_harness.exe --tcadence --nonr"
 CALL :Run "the picture made for a cadence slip" "dlssnr_harness.exe --tcadencemade --nonr --timage" "%REF%"
+REM NVIDIA VFG as the filter runs it, its textures handed to CUDA, against the bench's: the
+REM same picture to the bit, its model's loading and its GPU time (where its runtime is).
+CALL :Run "the filter's VFG against the bench's" "dlssnr_harness.exe --tfgport --nonr"
 CALL :Run "video processor rebuild"            "vp_rebuild_test.exe"
 CALL :Run "the generated 4:4:4 chroma pass"    "shader444_test.exe"
 CALL :Run "playback, 10 s"                     "playback_test.exe --seconds 10"

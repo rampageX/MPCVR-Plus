@@ -40,8 +40,7 @@
 #include "DLSS/DwmKeepAlive.h"
 #include "Cadence/SceneCut.h"
 #include "HdrCurve.h"
-#include "FrameGen/echo/EchoFlow.h"
-#include "FrameGen/echo/EchoSynth11.h"
+#include "FrameGen/FrameMaker.h"
 #include "Upscale/MpvShader.h"
 #include "NvidiaAppSettings.h"
 #include "VideoProcessor.h"
@@ -361,8 +360,13 @@ private:
 	CComPtr<ID3D11RenderTargetView> m_pDlssInTarget;   // where the reduction writes the network's input
 	Tex2D_t m_TexDlssPicture;           // the picture on its own, when it is a part of a larger texture
 	CSize m_DlssNRPictureSize;
-	int  m_iDlssNRFlowDivider = DLSSNR_FLOW_DEF;   // its Optical Flow on the working picture divided by this; 0: Auto
+	int  m_iDlssNRFlowDivider = DLSSNR_FLOW_DEF;   // Optical Flow on the film's picture divided by this, for everyone; 0: Auto
+	int  m_iMotionDlss = MOTION_DLSS_Cleaned;      // the vectors DLSS is given, MOTION_DLSS_*
+	int  m_iMotionMade = MOTION_MADE_Auto;         // what EchoFG's pictures stand on, MOTION_MADE_*
+	bool m_bMotionEdgeAegis = false;               // and Edge Aegis on EchoStorm's vectors
+	bool m_bMotionEdgeAegisHalf = true;            // at half resolution on a picture more than 2560 wide
 	bool m_bDlssNewPicture = false;     // the next DLSS pass sees a new picture, not a redraw
+	ID3D11Texture2D* m_pDlssNRVectorsGiven = nullptr;   // what the network holds as its vectors; identity only
 	// A session whose evaluation failed is started again, a moment later and no more
 	// than this many times until the film is flushed or the setting changes.
 	static constexpr int kDlssNRRecoveries = 2;
@@ -415,9 +419,34 @@ private:
 	int  m_iUpscalingInUse = UPSCALE_Jinc2;
 	int  UpscalingFor(int w1, int h1, int w2, int h2) const;       // setting AND the NGX session is up
 	int  m_iDlssSRPreset = DLSSSR_PRESET_DEF;
-	CDlssStabilizer m_DlssSRMotion;     // Optical Flow vectors for DLSS SR, drawn to the global motion
 	bool m_bDlssSRNewPicture = false;   // the next pass sees a new picture, not a redraw
 	std::wstring m_strDlssSRMotion;     // where the vectors came from, for the statistics
+	// Whether the pass will run on a picture of rSrc shown in dstRect: DLSS enlarges it, or
+	// holds its size or follows the downscalers with DLAA (DlssSRPass).
+	bool DlssSRWillRun(const CRect& rSrc, const CRect& dstRect, int rotation) const;
+
+	// The motion of every picture, measured once on the first picture of the chain in RGB,
+	// before DLSS 5 NR and anything that enlarges it, for all that want it: DLSS 5 NR and
+	// its stabilizer, DLSS SR, the DLAA after scaling (Source/Motion/MotionStage.h). Each
+	// takes it in a slot of its own, at its own size.
+	CMotionStage m_MotionStage;
+	enum MotionSlot { kMotionNRRaw = 0, kMotionNRVectors = 1, kMotionSR = 2, kMotionMade = 3 };
+	bool m_bMotionNewPicture = false;   // the next Process sees a new picture, not a redraw
+	bool m_bMotionMeasured = false;     // the stage measured the picture at hand
+	bool m_bMotionCutTraced = false;    // and its cut went to the trace
+	uint64_t m_motionId = 0;            // the picture's name for the cut it read back
+	uint64_t m_cutCounter = 0;          // names for every picture tested for a cut, the stage's or the slips'
+	int  m_motionRotation = 0;          // what still turns and flips the stage's picture on the way to the screen
+	bool m_bMotionFlip = false;
+	// Where the consumer about to read the motion lies in the stage's picture: DLSS 5 NR
+	// after the resizing and the DLAA after scaling are on the screen's side of it.
+	CMotionStage::Place m_motionPlaceNR;
+	CMotionStage::Place m_motionPlaceSR;
+	Tex2D_t m_TexMotionPicture;         // the picture copied out, when it is a part of a larger texture
+	std::wstring m_strMotion;           // what measured it, for whom, for the statistics
+	void MeasureMotion(Tex2D_t* pInput, const CRect& rect, int rotation, const CRect& dstRect);
+	float MotionFlowFactor(UINT height, bool bNR, bool bSR, bool bDlaa, const CRect& dstRect) const;
+	void ReleaseMotion();
 
 	// Render ahead while a DLSS pass runs: samples are processed early by what the
 	// passes take, and each finished picture waits for its time (CRenderAhead).
@@ -569,42 +598,85 @@ private:
 	// it once in a long while, placed on a scene cut, or shown as a picture made between
 	// two (CPresentSchedule::SetCadenceSlips, DX11VideoProcessorCadence.cpp).
 	int m_iCadenceSlips = CADENCE_SLIPS_Off;   // user setting
+	// The one in force: the setting's; with the frame generation on, none where it makes pictures,
+	// its schedule interpolating the hiccups itself (CPresentSchedule::ChooseFrames), and the
+	// interpolated ones where the screen is at the film's own rate, whatever the setting.
+	int CadenceSlips() const;
 	bool m_bSwapChainRenew = true;             // user setting: RenewSwapChainIfStuck may rebuild it
-	CSceneCut m_SceneCut;
-	CEchoFlow m_CadenceFlow;
-	CEchoSynth11 m_CadenceSynth;
-	Tex2D_t m_TexCadencePicture[2];            // the video area of the last two pictures, as drawn and before anything over it
-	Tex2D_t m_TexCadenceMade;                  // the picture made between them
-	CComPtr<ID3D11UnorderedAccessView> m_pCadenceMadeUav;
+	// The pictures made between two drawn ones: the last two finished pictures and what is
+	// made from them (Source/FrameGen/FrameMaker.h).
+	CFrameMaker m_FrameMaker;
 	Tex2D_t m_TexCadenceKeep;                  // the drawn picture's back buffer, while the made one goes first
-	CRect m_cadenceRect;                       // the video area those were taken from
-	int m_iCadencePicture = 0;                 // which of the two holds the last picture
-	bool m_bCadenceHaveLast = false;           // it holds one
 	bool m_bCadenceWasActive = false;          // CadenceActive() at the last picture
-	bool m_bCadenceHaveBefore = false;         // and the other one holds the picture before it
 	bool m_bCadenceMeasured = false;           // the scene cut detector measured the last picture
-	bool m_bCadenceMakeReady = false;          // the motion and the synthesis can run
-	bool m_bCadenceMakeFailed = false;         // they could not be made: slips are plain, as option 2
 	uint64_t m_cadenceId = 0;                  // the last picture measured
-	float m_cadenceEchoMs[5] = {};             // what EchoFG took the GPU, the last five times it ran
-	int m_cadenceEchoCount = 0, m_cadenceEchoNext = 0;
-	CComPtr<ID3D11Query> m_pCadenceTiming[3];  // disjoint, before EchoFG, after it
-	bool m_bCadenceTimingPending = false;
-	// The GPU's pace: the copy and the detector of each picture, timed while made pictures may
-	// be wanted, and what it was when each of EchoFG's times was measured (CadenceEchoMs).
-	CComPtr<ID3D11Query> m_pCadenceProbe[3];   // disjoint, before the copy, after the detector
-	bool m_bCadenceProbePending = false;
-	float m_cadenceProbeMs[5] = {};
-	int m_cadenceProbeCount = 0, m_cadenceProbeNext = 0;
-	float m_cadenceEchoProbe[5] = {};          // the probe when m_cadenceEchoMs[i] was timed; 0, none
 	long long m_cadenceMadeRt = 0;             // the last made picture's time, for its line in the trace
 	CComPtr<ID3D11Query> m_pCadenceDrawnQuery; // whether the GPU is done with the drawn picture, then with the made one
 	bool m_bCadenceMadeQueued = false;         // the last picture had one made, shown or not: its GPU time is not a drawn picture's
-	double CadenceEchoMs() const;
-	double CadenceProbeMs() const;
 	void CadenceReadTiming();
-	void CadenceReadProbe();
-	bool CadenceMake(float t, bool bTime);
+	// The picture at t between the last two into the made picture index: on the motion stage's
+	// vectors when it measured this picture, else on the pair's (CFrameMaker::Make).
+	bool CadenceMake(float t, int index, bool bTime);
+	bool m_bMadeGeneratorSet = false;          // the frame maker was told the generator asked for
+
+	// Frame generation: every refresh, or every k-th, shows the film at its own moment
+	// (CPresentSchedule::ChooseFrames, DX11VideoProcessorCadence.cpp). FgAsked: what the settings
+	// ask for, 0 off, 1 every refresh, k where the screen's rate is k times the target.
+	// FgEvery: the same, and 0 where there is nothing to make (FgNothingBetween).
+	int FgAsked() const;
+	int FgEvery() const;
+	// No refresh between two pictures of the film at that rate: a player that puts the screen at
+	// the film's own rate, 24 fps on 24Hz.
+	bool FgNothingBetween(int every) const;
+	// The rate the screen is wanted in, told as the settings and the film change (ScreenRate.h);
+	// the screen itself is put there as the film starts (FilmStarts), or as a setting is changed
+	// while one plays.
+	void FgWantScreen();
+	int  m_iFrameGen = FRAMEGEN_Off;           // user settings
+	int  m_iFrameGenTarget = FRAMEGEN_TARGET_Screen;
+	int  m_iFrameGenVfgQuality = FRAMEGEN_VFG_Medium;
+	CFrameMaker::Generator FgGenerator() const;   // the generator the setting asks the frame maker for
+	static constexpr int kMaxFrames = CFrameMaker::kMaxMade + 1;
+	CPresentSchedule::Plan m_fgFrames[kMaxFrames];
+	// The frames of this picture's interval, each made or taken: all but the last presented on
+	// their refreshes, the last composed and held for the next picture's Render to present once
+	// that picture is on the GPU (m_bFgHeld). pDrawn: this picture as drawn, everything over it.
+	// False when the swap chain's buffer could not be had again.
+	bool FgPresentFrames(int n, CComPtr<ID3D11Texture2D>& pBackBuffer, ID3D11Texture2D* pDrawn, long long tickDue, bool bTrace,
+		const CPacingTrace::Picture& traced);
+	// The frame held from the picture before, which Render put in the back buffer before drawing
+	// this one, presented on its refresh.
+	bool FgPresentHeld(CComPtr<ID3D11Texture2D>& pBackBuffer, bool bTrace);
+	// One frame into pTarget: the drawn picture (t 1), the one before as it was drawn (t 0), or a
+	// made one, with what goes over it drawn again at rt.
+	void FgCompose(ID3D11Texture2D* pTarget, const CPresentSchedule::Plan& f, int madeIndex, ID3D11Texture2D* pDrawn, REFERENCE_TIME rt);
+	// The back buffer presented for f, on its refresh, and the next one taken.
+	bool FgPresent(const CPresentSchedule::Plan& f, CComPtr<ID3D11Texture2D>& pBackBuffer, bool bTrace, CPacingTrace::Picture row);
+	// How many pictures may wait for a refresh: one, and the frames the frame generation keeps
+	// ahead (CPresentSchedule::FrameQueue).
+	void SetFrameLatency(UINT frames);
+	UINT m_frameLatency = 1;
+	UINT m_flipBuffers = 0;                    // the flip model's, of this swap chain,
+	bool m_bFlipHdr = false;                   // made for HDR output
+	Tex2D_t m_TexFgDraw;                       // the picture drawn beside the back buffer, which holds the held frame
+	Tex2D_t m_TexFgHeld;                       // the last frame of the last interval, composed
+	bool m_bFgHeld = false;
+	CPresentSchedule::Plan m_fgHeld;
+	CPacingTrace::Picture m_fgHeldRow;
+	// Whether the generator can do what is asked of it, and one step cheaper where it cannot
+	// (CFrameMaker::StepDown): what it takes to make an interval's pictures, against the interval;
+	// and, of the last pictures planned, how many had no time.
+	void FgJudge();
+	unsigned m_fgPlanned = 0, m_fgShort = 0;
+	static constexpr unsigned kFgWarm = 60;    // made pictures planned before any is counted
+	unsigned m_fgWarm = 0;
+	// Nothing judged for this long after the screen's mode changed, or its refresh was seen to.
+	static constexpr ULONGLONG kFgSettleMs = 5000;
+	double m_fgJudgedPeriodMs = 0;             // the refresh period the counts are of
+	ULONGLONG m_fgJudgeFromMs = 0;             // GetTickCount64 from which they are kept again
+	bool m_bFgJudgeHeld = false;               // nothing judged now, the trace told so
+	long long m_fgGpuFree = 0;                 // when the GPU is reckoned to be done with the last one made
+	unsigned m_fgShortNoted = 0;               // pictures with no time noted in the trace, the first few
 	std::atomic<int> m_cadenceAhead = 0;       // how much earlier samples are asked for so that one can be made, 100 ns
 	unsigned m_cadenceMadeFailed = 0;          // forced slips a made picture could not be had for
 	// MPCVR_CADENCE_DUMP: the first made pictures kept with the two they were made between
@@ -620,7 +692,8 @@ private:
 	void CadenceUpdateAhead();
 	void CadenceReset();
 	void CadenceRelease();
-	void DrawOverlays(ID3D11Texture2D* pBackBuffer, HRESULT& hr);
+	// rtSubtitles: the subtitles of that time, a made picture's; INVALID_TIME, the picture's own.
+	void DrawOverlays(ID3D11Texture2D* pBackBuffer, HRESULT& hr, REFERENCE_TIME rtSubtitles = INVALID_TIME);
 
 	// Every picture's way to the screen, written to a file when one is asked for.
 	CPacingTrace m_PacingTrace;
@@ -635,11 +708,10 @@ private:
 	void NoteSwapChainForTrace();
 	void NoteDlssForTrace();
 
-	CDlssStabilizer::FlowSettings DlssNRFlow() const
+	// What the film's picture is divided by for Optical Flow: 0 for Auto, two thirds 1.5.
+	float MotionDivider() const
 	{
-		// 0, Auto: the stabilizer's own FlowFactor. Two thirds is 1.5 working pixels a flow pixel.
-		const float factor = m_iDlssNRFlowDivider == DLSSNR_FLOW_TWO_THIRDS ? 1.5f : (float)m_iDlssNRFlowDivider;
-		return CDlssStabilizer::ForDlssNR(factor);
+		return m_iDlssNRFlowDivider == DLSSNR_FLOW_TWO_THIRDS ? 1.5f : (float)m_iDlssNRFlowDivider;
 	}
 	D3D_FEATURE_LEVEL m_FeatureLevel = D3D_FEATURE_LEVEL_10_0;
 
@@ -820,6 +892,7 @@ public:
 
 	// Settings
 	void Configure(const Settings_t& config) override;
+	void FilmStarts() override;
 
 	void SetRotation(int value) override;
 	void SetStereo3dTransform(int value) override;

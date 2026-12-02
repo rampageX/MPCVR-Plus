@@ -1,0 +1,253 @@
+/*
+ * (C) 2026 see Authors.txt
+ *
+ * This file is part of MPC-BE.
+ *
+ * MPC-BE is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * MPC-BE is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#pragma once
+
+#include <atlbase.h>
+#include <atltypes.h>
+#include <d3d11.h>
+#include <atomic>
+#include <string>
+#include <thread>
+#include "DX11Helper.h"
+#include "Motion/MotionStage.h"
+#include "FrameGen/EdgeAegis.h"
+#include "FrameGen/echo/EchoFlow.h"
+#include "FrameGen/echo/EchoSynth11.h"
+#include "FrameGen/vfg/VfgGenerator.h"
+
+// CFrameMaker: the pictures made between two drawn ones, whatever they are made for -- a
+// cadence slip no scene cut came in time for, now; the frame generation, next.
+//
+// It keeps the video area of the last two finished pictures, copied out of the back buffer
+// before anything is drawn over them (the back buffer is not a texture a shader may read),
+// and makes the picture at any instant t between them: NVIDIA's VFG where it is asked for and
+// its runtime loads (CVfgGenerator, its own motion, the best pictures measured), or EchoFG
+// (CEchoSynth11, the frame generation branch's port of EchoStorm's OwnSynth) -- on any card,
+// and while VFG's model is still loading, which takes some 220 ms and is done on a thread of
+// its own so that the film does not stop for it. EchoFG's motion is the renderer's motion
+// stage's when that measured the picture (CMotionStage, the raw vectors unless told otherwise,
+// which a picture made half way wants: the cleaning DLSS SR is given cost it 0.9 dB,
+// FG_BENCH.md); or it is measured here on the pair, once whatever the number of pictures made
+// from it: NVIDIA Optical Flow, or where it does not run, or where it is asked for (SetMotion),
+// EchoStorm's own estimate and its FlowFix (CEchoFlow), 0.15 to 0.4 dB below it on a film.
+//
+// When to make one, and to present it, is the renderer's (DX11VideoProcessorCadence.cpp,
+// CPresentSchedule): it is told what one costs the GPU now (MadeMs), which decides whether
+// one can be made in time.
+
+class CFrameMaker
+{
+public:
+	static constexpr int kMaxMade = 10;      // pictures made between two drawn ones, at most: 24 fps on 240Hz, and a hiccup's
+	static constexpr float kWhiteNits = 203.0f;   // the SDR white an HDR picture is compared and made under
+	enum class Motion { None, Stage, OpticalFlow, EchoStorm, Vfg };
+	enum class Generator { EchoFG, Vfg };
+	// What EchoFG's pictures stand on (Settings_t::iMotionMade): Optical Flow as it comes, where
+	// it runs, EchoStorm's estimate where not; Optical Flow cleaned as DLSS SR has it; or
+	// EchoStorm's estimate always.
+	enum class Source { OpticalFlow, Cleaned, EchoStorm };
+
+	~CFrameMaker() { Release(); }
+
+	// The source, and how Optical Flow runs when it is measured here on the pair (its size, the
+	// cleaning), and EchoStorm (CEchoFlow::SetAnalysisScale: 1, 2 or 4; 0, half size on a picture
+	// more than 2560 wide): taken at the next pair. The renderer's stage, when it gives the
+	// motion, was told the same.
+	void SetMotion(Source source, const CMotionStage::FlowSettings& pairFlow, UINT echoScale = 0);
+	Source MotionSource() const { return m_source; }
+	// Edge Aegis (CEdgeAegis) on EchoStorm's vectors, where EchoStorm is the source asked for: the
+	// pair measured backward as well, and the forward vectors refined and filled against it; with
+	// bHalf, at half resolution on pictures more than 2560 wide.
+	void SetEdgeAegis(bool bOn, bool bHalf);
+	// What the last picture made stood on, for the statistics' Motion step, where it is not the
+	// renderer's stage: VFG's own, or what was measured on the pair. Empty for the stage's.
+	std::wstring MotionText() const;
+	// The lines VFG measures its motion on: those asked for, or its own 540, the picture's at most.
+	UINT VfgMotionLines() const;
+
+	// Which makes the pictures, and with VFG which of its models (CVfgGenerator::Mode): VFG is
+	// loaded at the next Prepare, and EchoFG makes them until it is ready, and for good where it
+	// cannot be (VfgStatus says why). Asked again, it takes back the model asked for after a
+	// step down.
+	void SetGenerator(Generator generator, unsigned vfgMode);
+	Generator Wanted() const { return m_wanted; }
+	// The lines VFG measures its motion on, 0 for its own: its model is loaded again for others,
+	// as another model is.
+	void SetVfgFlow(UINT lines);
+	// One step cheaper, when the GPU has no room for what is made: VFG's model one lower, high
+	// to medium to low, then EchoFG. False when nothing is cheaper. Not while a picture made is
+	// yet to be composed: EchoFG's turn lets go of VFG's.
+	bool StepDown();
+	unsigned VfgMode() const { return m_vfgMode; }
+	// EchoFG makes the pictures because VFG's low model had no time either.
+	bool SteppedOffVfg() const { return m_bSteppedOffVfg; }
+	// Who makes the pictures now: VFG once its model is loaded, EchoFG before that, where it
+	// cannot be, and where it was asked for.
+	bool MakesVfg() const { return m_wanted == Generator::Vfg && VfgReady(); }
+	static const wchar_t* ModeName(unsigned mode);
+	bool VfgReady() const { return m_vfgState.load() == kVfgReady; }
+	bool VfgLoading() const { return m_vfgState.load() == kVfgLoading; }
+	bool VfgFailed() const { return m_vfgState.load() == kVfgFailed; }
+	std::wstring VfgStatus() const;
+	void Release();
+	// The next picture follows nothing: a seek, another place, the slips back after a while.
+	void Reset();
+
+	// The video area of the picture just drawn, rect of pBackBuffer, before anything goes over
+	// it: the newer of the two pictures are made between. Another size or format starts over,
+	// with nothing before it (bStartedOver). False when the copies could not be made.
+	bool Take(ID3D11Device* pDevice, ID3D11DeviceContext* pContext, ID3D11Texture2D* pBackBuffer, const CRect& rect, bool& bStartedOver);
+	bool HaveLast() const { return m_bHaveLast; }
+	bool HaveBefore() const { return m_bHaveBefore; }
+	bool HavePair() const { return m_bHaveLast && m_bHaveBefore; }
+	ID3D11ShaderResourceView* Last() const { return m_pictures[m_last].pShaderResource; }
+	ID3D11ShaderResourceView* Before() const { return m_pictures[1 - m_last].pShaderResource; }
+	ID3D11Texture2D* LastTexture() const { return m_pictures[m_last].pTexture; }
+	ID3D11Texture2D* BeforeTexture() const { return m_pictures[1 - m_last].pTexture; }
+	Tex2D_t& BeforePicture() { return m_pictures[1 - m_last]; }
+	const CRect& Rect() const { return m_rect; }
+	UINT Width() const { return (UINT)m_rect.Width(); }
+	UINT Height() const { return (UINT)m_rect.Height(); }
+
+	// What making takes, made while the film plays: creating it takes longer than the refresh
+	// a made picture is for. False when this device cannot (feature level 11_0, memory), and
+	// Failed() until Release.
+	bool Prepare(ID3D11Device* pDevice, ID3D11DeviceContext* pContext, ID3D11InputLayout* pInputLayout, ID3D11VertexShader* pVertexShader,
+		ID3D11SamplerState* pSamplerPoint, ID3D11SamplerState* pSamplerLinear);
+	bool Ready() const { return m_bReady; }
+	bool Failed() const { return m_bFailed; }
+	std::wstring Status() const;
+
+	// The picture at t between Before (0) and Last (1) into Made(index). pMotion: the motion
+	// from Last to Before at the pictures' size (RG16F, pixels, current -> previous) when the
+	// caller has it; null, it is measured here on the pair, once. encoding: 0 SDR, 2 PQ.
+	// bTime: the GPU time of it measured, when no measurement is waiting to be read.
+	bool Make(ID3D11DeviceContext* pContext, float t, int index, ID3D11ShaderResourceView* pMotion, UINT encoding, bool bTime);
+	Tex2D_t& Made(int index) { return m_madeByVfg[index] ? m_vfgOut[index] : m_made[index]; }
+	Motion LastMotion() const { return m_motion; }
+
+	// What a made picture costs the GPU now, whoever makes them now. EchoFG's: the last five
+	// timed, each brought to the GPU's pace of the moment, and their median; until one has been
+	// timed, guessed from the size. VFG's: a low one of the last nine, from its model's own
+	// warming up on (CVfgGenerator::WarmUp).
+	double MadeMs() const;
+	// The same, of its two parts, for the statistics: the motion measured here on the pair, which
+	// the first picture made of a pair has (-1 where the motion is not measured here: the stage's,
+	// VFG's own), and the picture made from it.
+	double PairMotionMs() const;
+	double SynthMs() const;
+	int TimedCount() const { return Times().count; }
+	bool TimingPending() const { return m_bTimingPending || m_bVfgTimed; }
+	// The GPU's pace: around work every picture has (the copy and the cut test), timed while
+	// made pictures may be wanted.
+	void BeginProbe(ID3D11Device* pDevice, ID3D11DeviceContext* pContext);
+	void EndProbe(ID3D11DeviceContext* pContext);
+	double ProbeMs() const;
+	// What the GPU has finished timing; a made picture's time when one was just read, else -1.
+	double ReadTimes(ID3D11DeviceContext* pContext);
+
+private:
+	bool EnsurePairMotion(ID3D11DeviceContext* pContext);
+	bool MeasurePair(ID3D11DeviceContext* pContext, UINT encoding);
+	void ForgetMotionTimes();
+	void StartVfg();
+	void StopVfgModel();
+	void StopVfg();
+	bool MakeVfg(ID3D11DeviceContext* pContext, float t, int index);
+
+	static constexpr int kVfgNone = 0, kVfgLoading = 1, kVfgReady = 2, kVfgFailed = 3;
+	Generator m_wanted = Generator::EchoFG;
+	unsigned m_vfgAsked = CVfgGenerator::Medium;   // the model the settings ask for
+	unsigned m_vfgMode = CVfgGenerator::Medium;    // the one loaded, lower after a step down
+	bool m_bSteppedOffVfg = false;
+	UINT m_vfgFlow = 0;
+	CVfgGenerator m_Vfg;
+	std::thread m_vfgThread;
+	std::atomic<int> m_vfgState = kVfgNone;
+	double m_vfgWarmMs = -1;            // what the model took as it was loaded, set before it is ready
+	Tex2D_t m_vfgOut[kMaxMade];         // its pictures, in the format of the two (no typed store asked)
+	bool m_madeByVfg[kMaxMade] = {};
+	uint64_t m_vfgPair = 0;             // the pair its buffers hold
+	bool m_bVfgTimed = false;           // the time waiting to be read is VFG's, from CUDA
+
+	CRect m_rect;
+	DXGI_FORMAT m_format = DXGI_FORMAT_UNKNOWN;
+	Tex2D_t m_pictures[2];
+	int m_last = 0;
+	bool m_bHaveLast = false;
+	bool m_bHaveBefore = false;
+	uint64_t m_pair = 0;         // the pair the pictures are, counted as they come
+	uint64_t m_measuredPair = 0; // the pair the motion measured here is of
+
+	Tex2D_t m_made[kMaxMade];
+	CComPtr<ID3D11UnorderedAccessView> m_madeUav[kMaxMade];
+	CComPtr<ID3D11Device> m_pDevice;
+	CEchoSynth11 m_Synth;
+	CMotionStage m_PairFlow;     // Optical Flow on the pair, where the renderer's stage did not measure it
+	CEchoFlow m_EchoFlow;        // and where Optical Flow does not run, or EchoStorm is asked for
+	CEchoFlow m_EchoBack;        // with Edge Aegis, EchoStorm on the pair the other way round
+	CEdgeAegis m_Aegis;
+	bool m_bEdgeAegis = false;   // asked for
+	bool m_bEdgeAegisHalf = true;
+	bool m_bPairAegis = false;   // and run on the pair measured here
+	Source m_source = Source::OpticalFlow;
+	CMotionStage::FlowSettings m_pairFlow;
+	UINT m_echoScale = 0;
+	bool m_bReady = false;
+	bool m_bFailed = false;
+	Motion m_motion = Motion::None;      // what the last picture made stood on
+	// The same for the statistics, kept across a Reset: a hiccup's frame is made once in a while,
+	// and a seek left the Motion step empty until the next. Forgotten when the motion asked for
+	// changes, and its times with it.
+	Motion m_shownMotion = Motion::None;
+	Motion m_pairMotion = Motion::None;  // what was measured here on the pair
+	// The renderer's objects, for Optical Flow on the pair made anew; they outlive this one's.
+	ID3D11InputLayout*  m_pInputLayout   = nullptr;
+	ID3D11VertexShader* m_pVertexShader  = nullptr;
+	ID3D11SamplerState* m_pSamplerPoint  = nullptr;
+	ID3D11SamplerState* m_pSamplerLinear = nullptr;
+
+	CComPtr<ID3D11Query> m_pTiming[3];   // disjoint, before the making, after it
+	CComPtr<ID3D11Query> m_pTimingPair;  // between the motion measured on the pair and the picture
+	bool m_bTimingPending = false;
+	bool m_bTimedPair = false;           // the picture timed measured the pair's motion
+	// The last times of one generator.
+	struct MadeTimes {
+		static constexpr int kMost = 9;
+		float ms[kMost] = {};
+		float motion[kMost] = {};        // the motion measured on the pair, in ms[i]; -1, none
+		float probe[kMost] = {};         // the probe when ms[i] was timed; 0, none
+		int count = 0, next = 0;
+		void Add(double time, double probeMs, int most, double motionMs = -1.0);
+		void Clear() { count = next = 0; }
+	};
+	static constexpr int kEchoTimes = 5;
+	MadeTimes m_echoTimes, m_vfgTimes;
+	const MadeTimes& Times() const { return MakesVfg() ? m_vfgTimes : m_echoTimes; }
+	enum class Part { All, Motion, Synthesis };
+	// A part of the last times, each brought to the GPU's pace now; -1 with none.
+	double Median(Part part) const;
+	CComPtr<ID3D11Query> m_pProbe[3];    // disjoint, before the copy, after the cut test
+	bool m_bProbePending = false;
+	bool m_bProbeOpen = false;
+	float m_probeMs[5] = {};
+	int m_probeCount = 0, m_probeNext = 0;
+};
