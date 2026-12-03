@@ -1,12 +1,12 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.11 (test build)
+## Version 1.0.11
 
 Integrates the official MPCVR-Plus 3.3 release (`adc077115266196ab704298f6cf17f2bcacdf49f`).
 Adds the upstream Frame Generation tab with EchoFG and NVIDIA VFG, shared motion measurement,
 and the 3.3 renderer, shader and FSRCNNX updates.
 Retains the independent OSD-Plus version label, hidden sync graph, audio telemetry and
-low-frequency CPU/GPU sampling. This is a test build; the accepted release manifest remains unchanged.
+low-frequency CPU/GPU sampling.
 
 ## Branches and upstream updates
 
