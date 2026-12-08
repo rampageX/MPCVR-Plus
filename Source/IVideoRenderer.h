@@ -155,7 +155,7 @@ constexpr inline auto DLSSNR_STAB_MIN  = 0;
 constexpr inline auto DLSSNR_STAB_MAX  = 100;
 constexpr inline auto DLSSNR_STAB_DEF  = 100;
 // What the film's picture is divided by for NVIDIA Optical Flow, the motion measured once a
-// picture for everything that takes it (DLSS 5 NR, DLSS SR, the DLAA after scaling, EchoFG):
+// picture for everything that takes it (DLSS 5 NR, DLSS SR, the DLAA Picture cleaner, EchoFG):
 // 4, 3, 2, or 1 for the picture itself. Auto: what each of those that run was measured with,
 // the finest of them -- about 540 lines of its own picture, DLSS 5 NR's working one. It
 // used to be DLSS 5 NR's own, on its working picture; the saved value means the film's now.
@@ -181,6 +181,16 @@ constexpr inline auto DLSSNR_SCALE_DEF  = 100;
 constexpr inline auto DLSSSR_PRESET_DEF = 0;
 constexpr inline auto DLSSSR_PRESET_J   = 10;
 constexpr inline auto DLSSSR_PRESET_M   = 13;
+
+// Where the DLAA Picture cleaner runs (Settings_t::iDlaaPlace): on the picture at the size it is
+// shown at, once it has been resized, or on the film at its own size, before anything resizes
+// it. After cleans better on light grain and as well on heavy, for the cost of DLSS at the
+// screen's size (tools/dlssnr_probe --tdlaa, part B).
+enum :int {
+	DLAA_PLACE_After = 0,
+	DLAA_PLACE_Before,
+	DLAA_PLACE_COUNT
+};
 
 struct VPEnableFormats_t {
 	bool bNV12;
@@ -264,24 +274,47 @@ enum : int {
     FRAMEGEN_VFG_COUNT
 };
 
-// The motion vectors DLSS is given -- DLSS 5 NR's network, DLSS Super Resolution and the
-// DLAA after scaling (Settings_t::iMotionDlss): NVIDIA Optical Flow cleaned (each block drawn
-// to the picture's global motion within its noise, the moving ones steadied), or as it comes.
-// Appended only.
+// The motion vectors DLSS was given, DLSS 5 NR's network and DLSS Super Resolution alike, until
+// each step had a list of its own (MOTION_VEC_*): Settings_t::iMotionDlss, which is no longer
+// read and is still written, from those lists, for an older build. Appended only.
 enum : int {
     MOTION_DLSS_Cleaned = 0,
     MOTION_DLSS_Raw,
+    MOTION_DLSS_Camera,
     MOTION_DLSS_COUNT
+};
+// The motion vectors a DLSS step is given (Settings_t::iMotionSR, iMotionNR, iMotionDlaa), all
+// out of one measurement of NVIDIA Optical Flow a picture. Raw: as Optical Flow gives them.
+// Camera: each block drawn to the picture's global motion where it lies within the noise of it,
+// that motion found on blurred frames as a camera moves -- a translation, a zoom and a rotation
+// (CDlssStabilizer::ForDlssCamera) -- the blocks that move on their own steadied. Auto is the best
+// measured for the step: Camera for DLSS Super Resolution and DLSS 5 NR's network, and for the
+// DLAA Camera with each kept vector proved on the frames as well (ForDlaaCleaner), "camera,
+// strict" in the statistics. Appended only.
+enum : int {
+    MOTION_VEC_Auto = 0,
+    MOTION_VEC_Raw,
+    MOTION_VEC_Camera,
+    MOTION_VEC_COUNT
 };
 // What EchoFG's pictures stand on, the frame generation's and the cadence slips' alike
 // (Settings_t::iMotionMade). Auto: Optical Flow as it comes where it runs, EchoStorm's own
 // estimate elsewhere -- the best measured on a film at every size (harness --tfgmotion
-// --fgvariants). NVIDIA VFG measures its own and takes none of these. Appended only.
+// --fgvariants). NVIDIA VFG measures its own and takes none of these. Merged, the list's
+// Camera + raw, Edge Aegis: Optical Flow cleaned as MOTION_VEC_Camera has it, given Optical
+// Flow's raw vector a pixel at a time where it matches the picture before better, then Edge
+// Aegis checking that against the raw vectors backward (CEdgeAegis::RunMerged). EchoStormAegis:
+// EchoStorm's, Edge Aegis checking them against EchoStorm's backward. OpticalFlow, Cleaned and
+// Camera are no longer offered and are read as Auto; EchoStormAegis is saved as EchoStorm with
+// the old Edge Aegis box ticked, which an older build reads as the same. Appended only.
 enum : int {
     MOTION_MADE_Auto = 0,
     MOTION_MADE_OpticalFlow,
     MOTION_MADE_Cleaned,
     MOTION_MADE_EchoStorm,
+    MOTION_MADE_Camera,
+    MOTION_MADE_Merged,
+    MOTION_MADE_EchoStormAegis,
     MOTION_MADE_COUNT
 };
 
@@ -442,12 +475,12 @@ struct Settings_t {
 	// Direct3D 11.
 	bool bDitherMoving;
 
-	// DLSS's DLAA after the resizing, whoever resizes -- the shaders, a prescaler, the
-	// video processor with or without RTX Video Super Resolution -- at the size the
-	// picture is shown at. Not with DLSS Super Resolution, which is then the one
-	// resizing and has its own DLAA; ticked together, DLSS Super Resolution wins.
-	// bDlaaAfterNR puts it after DLSS 5 NR where the network runs after the upscaling;
-	// before it otherwise.
+	// The DLAA Picture cleaner, on the Detail tab: DLSS's DLAA, after the resizing whoever
+	// resizes -- the shaders, a prescaler, the video processor with or without RTX Video Super
+	// Resolution -- at the size the picture is shown at, or before it (iDlaaPlace). Not with
+	// DLSS Super Resolution, which has its own DLAA; ticked together, DLSS Super Resolution
+	// wins. bDlaaAfterNR puts it after DLSS 5 NR where the network runs on the same side of the
+	// resizing; before it otherwise. Their names are their first home's, the Scaling tab's.
 	bool bDlaaAfterScaling;
 	bool bDlaaAfterNR;
 
@@ -476,8 +509,9 @@ struct Settings_t {
 	int  iFrameGen;
 	int  iFrameGenTarget;
 
-	// The motion vectors: what DLSS is given, MOTION_DLSS_*, and what EchoFG's pictures stand
-	// on, MOTION_MADE_*. With iDlssNRFlowDivider, on the frame generation's tab.
+	// The motion vectors: what DLSS was given, MOTION_DLSS_*, which iMotionSR, iMotionNR and
+	// iMotionDlaa replace, and what EchoFG's pictures stand on, MOTION_MADE_*. With
+	// iDlssNRFlowDivider, on the frame generation's tab.
 	int  iMotionDlss;
 	int  iMotionMade;
 
@@ -485,11 +519,24 @@ struct Settings_t {
 	// when the GPU has no time for it.
 	int  iFrameGenVfgQuality;
 
-	// Edge Aegis, Veyra's refinement of the vectors along the edges, on EchoStorm's vectors when
-	// EchoFG is told to stand on them (MOTION_MADE_EchoStorm); at half resolution on a picture more
-	// than 2560 wide with bMotionEdgeAegisHalf.
+	// Edge Aegis, Veyra's refinement of the vectors along the edges: on EchoStorm's vectors once
+	// with bMotionEdgeAegis, now with MOTION_MADE_EchoStormAegis, which the box is read as and
+	// written from; on MOTION_MADE_Merged's always. At half resolution on a picture more than
+	// 2560 wide with bMotionEdgeAegisHalf, on either.
 	bool bMotionEdgeAegis;
 	bool bMotionEdgeAegisHalf;
+
+	// The DLAA Picture cleaner's place, DLAA_PLACE_*, and its own DLSS preset, as iDlssSRPreset:
+	// a picture is cleaned best by another model than the one that enlarges it best.
+	int  iDlaaPlace;
+	int  iDlaaPreset;
+
+	// The motion vectors each DLSS step is given, MOTION_VEC_*: DLSS Super Resolution as it
+	// enlarges, DLSS 5 NR's network, and the DLAA -- the Picture cleaner, and DLSS Super
+	// Resolution where it enlarges nothing. On the frame generation's tab, with iMotionMade.
+	int  iMotionSR;
+	int  iMotionNR;
+	int  iMotionDlaa;
 
 	Settings_t() {
 		SetDefault();
@@ -608,6 +655,11 @@ struct Settings_t {
 		iFrameGenVfgQuality             = FRAMEGEN_VFG_Medium;
 		bMotionEdgeAegis                = false;
 		bMotionEdgeAegisHalf            = true;
+		iDlaaPlace                      = DLAA_PLACE_After;   // where it ran before it had a choice
+		iDlaaPreset                     = DLSSSR_PRESET_DEF;
+		iMotionSR                       = MOTION_VEC_Auto;
+		iMotionNR                       = MOTION_VEC_Auto;
+		iMotionDlaa                     = MOTION_VEC_Auto;
 	}
 };
 
@@ -636,6 +688,8 @@ inline void CopyDlssSettings(Settings_t& dst, const Settings_t& src)
 	wcscpy_s(dst.szDlssSRDllPath, src.szDlssSRDllPath);
 	dst.bDlaaAfterScaling     = src.bDlaaAfterScaling;
 	dst.bDlaaAfterNR          = src.bDlaaAfterNR;
+	dst.iDlaaPlace            = src.iDlaaPlace;
+	dst.iDlaaPreset           = src.iDlaaPreset;
 	// bDlssRenderAhead is not here: it belongs to the main page, which sets it for
 	// the prescalers as much as for DLSS.
 }
@@ -644,10 +698,10 @@ inline void CopyDlssSettings(Settings_t& dst, const Settings_t& src)
 // screen rather than to a taste: where the two DLLs are, the DLSS toggle key, how late the
 // room's sound is, the Measured method's tuning (registry only, as upstream has it, but
 // for the start over at a scene cut, which is on the HDR tab: a preset saved before it
-// was there would turn it off),
-// whether the statistics are up, and the whole of the Presentation tab. Presets saved by
-// earlier versions hold a Discard swap effect and the wait for a vertical blank, and
-// recalling one turned the scheduled presentation off for every SDR picture.
+// was there would turn it off), the HDR curve's tune key, whether the statistics are up
+// and their size, and the whole of the Presentation tab. Presets saved by earlier
+// versions hold a Discard swap effect and the wait for a vertical blank, and recalling
+// one turned the scheduled presentation off for every SDR picture.
 inline void KeepOutOfPreset(Settings_t& sets, const Settings_t& current)
 {
 	sets.iDlssNRToggleKey     = current.iDlssNRToggleKey;
@@ -659,6 +713,7 @@ inline void KeepOutOfPreset(Settings_t& sets, const Settings_t& current)
 	wcscpy_s(sets.szDlssSRDllPath, current.szDlssSRDllPath);
 	sets.iVideoDelay          = current.iVideoDelay;
 	sets.bShowStats           = current.bShowStats;
+	sets.iResizeStats         = current.iResizeStats;
 	sets.iSwapEffect          = current.iSwapEffect;
 	sets.bExclusiveFS         = current.bExclusiveFS;
 	sets.bVBlankBeforePresent = current.bVBlankBeforePresent;

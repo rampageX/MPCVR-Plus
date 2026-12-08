@@ -1,5 +1,6 @@
 // --tsrclip <folder>: DLSS Super Resolution on a real film's pictures, a folder of PNG
-// frames in order (fNNNN.png, as ffmpeg writes them), enlarged twice.
+// frames in order (fNNNN.png, as ffmpeg writes them), enlarged twice -- or, with
+// --tsrclipscale 1, kept at their size: the DLAA, as a picture cleaner.
 //
 // Included by harness.cpp after sr_still_suite.inl, whose readers it uses. --tsrstill
 // grains a still picture with noise of its own making; a film brings its own grain,
@@ -32,9 +33,12 @@
 // zero, finer flow, the engine's finer grid and slower search, and DLSS's presets. --tsrclipwhich
 // now,film,... runs only the rows of those tags. With --tsrcrops the crop of the most
 // textured still area is saved for a few rows, every measured frame, beside the folder
-// (<folder>_crops\<tag>\), to be looked at and played. Then what the refinement and the
+// (<folder>_crops\<tag>\), to be looked at and played: 16-bit PNG, the frames' own values,
+// which for an HDR film are PQ and want mapping to a screen's range before they are judged. Then what the refinement and the
 // cut detection cost, the filter's motion timed in turns with the median's and with 2.1's,
 // which had no cut detection (the tag "cost" runs that alone).
+//
+// Raw: the same Optical Flow, its vectors as they come, as Given to DLSS: Raw sends them.
 //
 // --tsrclipnr runs the frames through DLSS 5 NR and its stabilizer first, as the
 // renderer does before DLSS SR, and DLSS SR's vectors are computed after DLSS 5 NR, as
@@ -65,6 +69,14 @@ CDlssStabilizer::FlowSettings ClipFlow(UINT factor, UINT blur, UINT grid = 4, NV
 	return flow;
 }
 
+// The filter's Optical Flow with nothing done to its vectors: the stage's Raw.
+CDlssStabilizer::FlowSettings ClipRaw()
+{
+	CDlssStabilizer::FlowSettings flow = CDlssStabilizer::ForDlssSR();
+	flow.snap = false;
+	return flow;
+}
+
 // The filter's vectors with another global motion: the dead zone under which it counts
 // as none, the Gauss-Newton steps refining it, the residual past which a group is left
 // out of them (0: none is), and how far a block's own vector may lie from it to take part.
@@ -75,6 +87,30 @@ CDlssStabilizer::FlowSettings ClipGlobal(float deadZone, int refine, float robus
 	flow.globalRefine = refine;
 	flow.globalRobust = robust;
 	flow.globalNear = ofGate;
+	return flow;
+}
+
+// The filter's vectors with the global motion refined on frames blurred this many flow
+// pixels (FlowSettings::globalBlur); globalOnly, no block keeping a vector of its own.
+CDlssStabilizer::FlowSettings ClipBlur(float sigma, bool globalOnly = false)
+{
+	CDlssStabilizer::FlowSettings flow = CDlssStabilizer::ForDlssSR();
+	flow.globalBlur = sigma;
+	if (globalOnly) {
+		// No block keeps its own vector.
+		flow.snapLow = 100.0f;
+		flow.snapHigh = 200.0f;
+	}
+	return flow;
+}
+
+// The vectors --tdlaa found best: the global motion refined on blurred frames as a
+// similarity (translation, zoom, rotation), and a kept vector proved on the frames.
+CDlssStabilizer::FlowSettings ClipCamera(bool globalOnly = false, float proof = 2.0f)
+{
+	CDlssStabilizer::FlowSettings flow = ClipBlur(2.5f, globalOnly);
+	flow.globalModel = 1;
+	flow.vectorProof = proof;
 	return flow;
 }
 
@@ -224,9 +260,10 @@ struct ClipSteadiness {
 } // namespace
 
 static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t* folder, const wchar_t* dllPath, bool saveCrops,
-                     const wchar_t* which, CDlssNR* nr)
+                     const wchar_t* which, CDlssNR* nr, int scale)
 {
-	Head("DLSS Super Resolution on a real film's frames");
+	scale = std::clamp(scale, 1, 2);
+	Head(scale == 1 ? "The DLAA on a real film's frames" : "DLSS Super Resolution on a real film's frames");
 
 	const HRESULT coInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 	int rc = 0;
@@ -412,8 +449,8 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 
 			const std::wstring name = std::wstring(folder).substr(std::wstring(folder).find_last_of(L"\\/") + 1);
 			g_report = _wfopen(std::format(L"temporal_results_srclip_{}.txt", name).c_str(), L"w");
-			Out("\nDLSS Super Resolution on %S: %d frames of %dx%d, enlarged twice; the first %d to settle.\n",
-			    folder, N, W, H, kWarm);
+			Out("\nDLSS Super Resolution on %S: %d frames of %dx%d, %s; the first %d to settle.\n",
+			    folder, N, W, H, scale == 1 ? "at a ratio of one (the DLAA)" : "enlarged twice", kWarm);
 			Out("The film's own motion from frame to frame: %.3f source pixels on average.\n", filmMean);
 			Out("Still once it is taken out: %d of the %d lit 8x8 source blocks (%.0f %%). Each picture against the one\n",
 			    nStill, nLit, nLit ? 100.0 * nStill / nLit : 0.0);
@@ -443,7 +480,7 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 					}
 					if (s > best) {
 						best = s;
-						crop = { 16 * bx, 16 * by, 16 * (bx + win), 16 * (by + win) };
+						crop = { 8 * scale * bx, 8 * scale * by, 8 * scale * (bx + win), 8 * scale * (by + win) };
 					}
 				}
 			}
@@ -542,6 +579,8 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 		};
 		const std::vector<ClipRow> srRows = {
 			{ "filter now",                 L"now",    1, CDlssStabilizer::ForDlssSR() },
+			{ "camera model",               L"cam",    1, CDlssStabilizer::ForDlssCamera() },
+			{ "raw",                        L"raw",    1, ClipRaw() },
 			{ "median (until 2.0)",         L"med",    1, ClipGlobal(0.4f, 0, 0.0f) },
 			{ "median, dead zone 0",        L"dz0",    1, ClipGlobal(0.0f, 0, 0.0f) },
 			{ "refined, nothing left out",  L"ref",    1, ClipGlobal(0.0f, 2, 0.0f) },
@@ -556,7 +595,15 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 			{ "preset J",                   L"J",      1, CDlssStabilizer::ForDlssSR(), NGX_DLSS_PRESET_J },
 			{ "preset K",                   L"K",      1, CDlssStabilizer::ForDlssSR(), NGX_DLSS_PRESET_K },
 			{ "preset L",                   L"L",      1, CDlssStabilizer::ForDlssSR(), NGX_DLSS_PRESET_L },
+			{ "preset M",                   L"M",      1, CDlssStabilizer::ForDlssSR(), NGX_DLSS_PRESET_M },
+			{ "preset K, the film's global", L"Kfilm", 2, CDlssStabilizer::FlowSettings(), NGX_DLSS_PRESET_K },
 			{ "preset K, median (2.0)",     L"Kmed",   1, ClipGlobal(0.4f, 0, 0.0f), NGX_DLSS_PRESET_K },
+			{ "global refined blurred 2.5", L"gb25",   1, ClipBlur(2.5f) },
+			{ "global only",               L"gonly",  1, ClipBlur(0.0f, true) },
+			{ "blur, camera, proof 2",     L"new",    1, ClipCamera() },
+			{ "blur, camera, global only", L"newg",   1, ClipCamera(true) },
+			{ "blur, camera, no proof",    L"newk",   1, ClipCamera(false, 0.0f) },
+			{ "blur, camera, proof 1.3",   L"new13",  1, ClipCamera(false, 1.3f) },
 		};
 		const std::vector<ClipRow>& rows = nr ? nrRows : srRows;
 		const std::vector<std::vector<HALF>>& srFrames = nr ? nrFrames : frames;
@@ -566,7 +613,7 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 		}
 		// The rows to run, by tag; and those whose crops are worth saving.
 		const std::wstring wanted = which && *which ? std::wstring(L",") + which + L"," : std::wstring();
-		static const wchar_t* const cropped[] = { L"now", L"med", L"film", L"zero", L"K", L"Kmed" };
+		static const wchar_t* const cropped[] = { L"now", L"med", L"film", L"zero", L"K", L"Kmed", L"J", L"M", L"raw" };
 
 		for (const ClipRow& row : rows) {
 			if (rc) {
@@ -575,7 +622,7 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 			if (!wanted.empty() && wanted.find(std::wstring(L",") + row.tag + L",") == std::wstring::npos) {
 				continue;
 			}
-			bool ok = sr.CreateFeature(W, H, 2 * W, 2 * H, row.preset);
+			bool ok = sr.CreateFeature(W, H, scale * W, scale * H, row.preset);
 			sr.RequestReset();
 			Tex2D_t uniformMotion;
 			CComPtr<ID3D11RenderTargetView> uniformTarget;
@@ -632,9 +679,9 @@ static int RunSRClip(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t*
 				if (!ok) {
 					break;
 				}
-				steady.Add(out.data(), 2 * W, 2 * H, 2, filmDx[t], filmDy[t], still, sbw);
+				steady.Add(out.data(), scale * W, scale * H, scale, filmDx[t], filmDy[t], still, sbw);
 				if (!cropDir.empty()) {
-					SavePng(factory, std::format(L"{}\\f{:04}.png", cropDir, t).c_str(), out, 2 * W, crop, 1.0f);
+					SavePng(factory, std::format(L"{}\\f{:04}.png", cropDir, t).c_str(), out, scale * W, crop, 1.0f, true);
 				}
 
 				// What DLSS was told about the still blocks, against the film's own motion.

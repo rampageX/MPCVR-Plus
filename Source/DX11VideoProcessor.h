@@ -361,10 +361,11 @@ private:
 	Tex2D_t m_TexDlssPicture;           // the picture on its own, when it is a part of a larger texture
 	CSize m_DlssNRPictureSize;
 	int  m_iDlssNRFlowDivider = DLSSNR_FLOW_DEF;   // Optical Flow on the film's picture divided by this, for everyone; 0: Auto
-	int  m_iMotionDlss = MOTION_DLSS_Cleaned;      // the vectors DLSS is given, MOTION_DLSS_*
+	int  m_iMotionSR = MOTION_VEC_Auto;            // the vectors DLSS SR is given as it enlarges, MOTION_VEC_*
+	int  m_iMotionNR = MOTION_VEC_Auto;            // DLSS 5 NR's network
+	int  m_iMotionDlaa = MOTION_VEC_Auto;          // the DLAA: the Picture cleaner, DLSS SR where it enlarges nothing
 	int  m_iMotionMade = MOTION_MADE_Auto;         // what EchoFG's pictures stand on, MOTION_MADE_*
-	bool m_bMotionEdgeAegis = false;               // and Edge Aegis on EchoStorm's vectors
-	bool m_bMotionEdgeAegisHalf = true;            // at half resolution on a picture more than 2560 wide
+	bool m_bMotionEdgeAegisHalf = true;            // Edge Aegis at half resolution on a picture more than 2560 wide
 	bool m_bDlssNewPicture = false;     // the next DLSS pass sees a new picture, not a redraw
 	ID3D11Texture2D* m_pDlssNRVectorsGiven = nullptr;   // what the network holds as its vectors; identity only
 	// A session whose evaluation failed is started again, a moment later and no more
@@ -380,11 +381,13 @@ private:
 	bool m_bDlssSRActive = false;
 	bool m_bDlssSRDlaa = false;   // run it at the picture's own size as well, and after the downscalers
 	bool m_bDlssSRDownscaled = false;   // the picture at hand shrinks, and DLSS's DLAA follows the downscalers
-	// DLAA after the resizing, whoever resizes, with DLSS Super Resolution off: the
-	// settings, and whether its session is up.
-	bool m_bDlaaAfterScaling = false;
+	// The DLAA Picture cleaner, after the resizing whoever resizes or before it, with DLSS
+	// Super Resolution off: the settings, and whether its session is up.
+	bool m_bDlaaAfterScaling = false;   // the cleaner asked for, wherever it runs (its first name)
 	bool m_bDlaaAfterNR = false;
-	bool m_bDlaaAfterActive = false;
+	int  m_iDlaaPlace = DLAA_PLACE_After;
+	int  m_iDlaaPreset = DLSSSR_PRESET_DEF;
+	bool m_bDlaaAfterActive = false;    // its session is up, wherever it runs
 	bool m_bDlaaAfterRan = false;   // the last picture went through it (a snapshot leaves it as it was)
 
 	// The HDR curve (Source/HdrCurve.h), the last change to the light of every picture that
@@ -424,22 +427,25 @@ private:
 	// Whether the pass will run on a picture of rSrc shown in dstRect: DLSS enlarges it, or
 	// holds its size or follows the downscalers with DLAA (DlssSRPass).
 	bool DlssSRWillRun(const CRect& rSrc, const CRect& dstRect, int rotation) const;
+	// And whether it then enlarges nothing, its DLAA, which takes the DLAA's vectors.
+	bool DlssSRAsDlaa(const CRect& rSrc, const CRect& dstRect, int rotation) const;
 
 	// The motion of every picture, measured once on the first picture of the chain in RGB,
 	// before DLSS 5 NR and anything that enlarges it, for all that want it: DLSS 5 NR and
-	// its stabilizer, DLSS SR, the DLAA after scaling (Source/Motion/MotionStage.h). Each
-	// takes it in a slot of its own, at its own size.
+	// its stabilizer, DLSS SR, the DLAA Picture cleaner, EchoFG (Source/Motion/MotionStage.h). Each
+	// takes it in a slot of its own, at its own size; EchoFG's Camera + raw in three.
 	CMotionStage m_MotionStage;
-	enum MotionSlot { kMotionNRRaw = 0, kMotionNRVectors = 1, kMotionSR = 2, kMotionMade = 3 };
+	enum MotionSlot { kMotionNRRaw = 0, kMotionNRVectors = 1, kMotionSR = 2, kMotionMade = 3, kMotionMadeRaw = 4, kMotionMadeBack = 5 };
 	bool m_bMotionNewPicture = false;   // the next Process sees a new picture, not a redraw
 	bool m_bMotionMeasured = false;     // the stage measured the picture at hand
+	bool m_bMotionForMade = false;      // and for EchoFG's pictures, which may take its vectors
 	bool m_bMotionCutTraced = false;    // and its cut went to the trace
 	uint64_t m_motionId = 0;            // the picture's name for the cut it read back
 	uint64_t m_cutCounter = 0;          // names for every picture tested for a cut, the stage's or the slips'
 	int  m_motionRotation = 0;          // what still turns and flips the stage's picture on the way to the screen
 	bool m_bMotionFlip = false;
 	// Where the consumer about to read the motion lies in the stage's picture: DLSS 5 NR
-	// after the resizing and the DLAA after scaling are on the screen's side of it.
+	// after the resizing and the Picture cleaner after it are on the screen's side of it.
 	CMotionStage::Place m_motionPlaceNR;
 	CMotionStage::Place m_motionPlaceSR;
 	Tex2D_t m_TexMotionPicture;         // the picture copied out, when it is a part of a larger texture
@@ -529,10 +535,12 @@ private:
 	// size. On its first and only one in the ordinary way, as it converts. With DLSS 5 NR
 	// before the resizing, the network needs the picture at the source's size, so the
 	// first turn only converts and the processor is given the network's picture to
-	// enlarge in a second (VPScalePass). DLSS Super Resolution enlarges by itself and
-	// takes the resizing from both.
-	bool VPResizesFirst() const { return m_bVPScaling && !m_bDlssSRActive && !(m_bDlssNRActive && !m_bDlssNRAfterUpscale); }
-	bool VPResizesAfterNR() const { return m_bVPScaling && !m_bDlssSRActive && m_bDlssNRActive && !m_bDlssNRAfterUpscale; }
+	// enlarge in a second (VPScalePass). The DLAA Picture cleaner before the resizing is
+	// given the same: DLSS cleans the film at its own size, and the processor enlarges what
+	// it leaves. DLSS Super Resolution enlarges by itself and takes the resizing from both.
+	bool SourceSizeSteps() const { return (m_bDlssNRActive && !m_bDlssNRAfterUpscale) || DlaaBeforeCounted(); }
+	bool VPResizesFirst() const { return m_bVPScaling && !m_bDlssSRActive && !SourceSizeSteps(); }
+	bool VPResizesAfterNR() const { return m_bVPScaling && !m_bDlssSRActive && SourceSizeSteps(); }
 	bool VPSuperResAllowed(const int depth) const;
 	void UpdateVPSuperRes(const int depth);
 	bool VPSuperResOutputsEightBits(const int depth);   // not const: SourceIsHDR is not
@@ -615,8 +623,9 @@ private:
 	bool m_bCadenceMadeQueued = false;         // the last picture had one made, shown or not: its GPU time is not a drawn picture's
 	void CadenceReadTiming();
 	// The picture at t between the last two into the made picture index: on the motion stage's
-	// vectors when it measured this picture, else on the pair's (CFrameMaker::Make).
-	bool CadenceMake(float t, int index, bool bTime);
+	// vectors when it measured this picture for EchoFG, else on the pair's (CFrameMaker::Make).
+	// bEchoFG: EchoFG's even where VFG makes the pictures, a hiccup VFG has no time for.
+	bool CadenceMake(float t, int index, bool bTime, bool bEchoFG = false);
 	bool m_bMadeGeneratorSet = false;          // the frame maker was told the generator asked for
 
 	// Frame generation: every refresh, or every k-th, shows the film at its own moment
@@ -636,6 +645,9 @@ private:
 	int  m_iFrameGenTarget = FRAMEGEN_TARGET_Screen;
 	int  m_iFrameGenVfgQuality = FRAMEGEN_VFG_Medium;
 	CFrameMaker::Generator FgGenerator() const;   // the generator the setting asks the frame maker for
+	// EchoFG stands on EchoStorm's vectors, which the frame maker measures on its pair, Edge
+	// Aegis checking them or not: nothing for it from the motion stage.
+	bool MadeOnEchoStorm() const { return m_iMotionMade == MOTION_MADE_EchoStorm || m_iMotionMade == MOTION_MADE_EchoStormAegis; }
 	static constexpr int kMaxFrames = CFrameMaker::kMaxMade + 1;
 	CPresentSchedule::Plan m_fgFrames[kMaxFrames];
 	// The frames of this picture's interval, each made or taken: all but the last presented on
@@ -679,6 +691,14 @@ private:
 	unsigned m_fgShortNoted = 0;               // pictures with no time noted in the trace, the first few
 	std::atomic<int> m_cadenceAhead = 0;       // how much earlier samples are asked for so that one can be made, 100 ns
 	unsigned m_cadenceMadeFailed = 0;          // forced slips a made picture could not be had for
+	// The hiccups' interpolated frame where the frame generation makes none, VFG's model one step
+	// cheaper where it has no room (CFrameMaker::StepDown): decided on what it takes against a
+	// refresh before a hiccup needs it, and on two hiccups in a row it had no time for.
+	void CadenceJudgeVfg();
+	void CadenceVfgShort(bool bVfg);
+	void CadenceVfgDown(const std::wstring& why);
+	unsigned m_cadenceVfgShort = 0;            // hiccups in a row VFG had no time for
+	bool m_bCadenceRetimeEcho = false;         // a hiccup refused on EchoFG's time: timed again
 	// MPCVR_CADENCE_DUMP: the first made pictures kept with the two they were made between
 	Tex2D_t m_TexCadenceDump[3];
 	bool m_bCadenceDumpPending = false;
@@ -937,11 +957,15 @@ private:
 	// both axes, or no feature can be made for these sizes -- and the resize shaders
 	// then do the whole job.
 	HRESULT DlssSRPass(Tex2D_t* pInputTexture, const CRect& rSrc, const CRect& dstRect, const int rotation, Tex2D_t** ppResult);
-	// DLAA on rect of a post-scale texture, the picture at the size it is shown at.
-	// S_FALSE where no feature can be made for its size: the step copies it through.
-	HRESULT DlaaAfterScalingPass(Tex2D_t* pInputTexture, const CRect& rect, Tex2D_t** ppResult);
-	HRESULT DlssSRRun(UINT featW, UINT featH, Tex2D_t** ppResult);
+	// The DLAA Picture cleaner on rect of pInputTexture: the picture at the size it is shown
+	// at, in a post-scale texture, or the film at its own size before the resizing.
+	// S_FALSE where no feature can be made for its size: the picture goes on as it is.
+	HRESULT DlaaCleanerPass(Tex2D_t* pInputTexture, const CRect& rect, Tex2D_t** ppResult);
+	HRESULT DlssSRRun(UINT featW, UINT featH, bool bDlaa, Tex2D_t** ppResult);
+	// The cleaner as a step after the resizing, or before it, wherever it is asked for and can
+	// run: counted from the settings, not from whether a picture got through.
 	bool DlaaAfterStepCounted() const;
+	bool DlaaBeforeCounted() const;
 	// The HDR curve: whether the picture leaves in HDR, whether the curve is a step of the
 	// post-scale chain, the constants worked out again from the settings, and the HDR10
 	// metadata as it is to be sent, its peaks no higher than the curve's cap.

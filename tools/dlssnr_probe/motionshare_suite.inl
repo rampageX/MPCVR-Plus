@@ -15,11 +15,15 @@
 //   DLSS 5 NR at 55 %: its flow on the reduced picture, or on the film's at the same
 //     coarseness, the vectors drawn at its working size.
 //   DLSS 5 NR beside DLSS SR: the flow frame DLSS SR's, its box a pixel wider.
-//   The DLAA after scaling: its flow on the enlarged picture, or on the film's, the
+//   The Picture cleaner after the scaling: its flow on the enlarged picture, or on the film's, the
 //     vectors drawn at the screen's size.
 //   The same turned 90 degrees on the screen: the film's vectors through the stage's view
 //     (Place::Of, ps_motion_view.hlsl) against the truth turned with it.
 // Shared vectors no worse than today's -- 5 % and 0.02 px of the mean -- pass.
+// Then the DLAA's strict vectors drawn a second time beside the camera model's
+// (CMotionStage::Work::strictProof), as MeasureMotion has them where DLSS 5 NR takes the camera's
+// and the Picture cleaner the strict ones, against a stage measuring for the cleaner alone
+// (CDlssStabilizer::ForDlaaCleaner): the same vectors to the bit pass.
 
 namespace temporal {
 
@@ -35,8 +39,8 @@ const ShareCase kShareCases[] = {
 	{ "DLSS 5 NR at 100 %",               1 },
 	{ "DLSS 5 NR at 55 %",                2 },
 	{ "DLSS 5 NR beside DLSS SR",         3 },
-	{ "DLAA after scaling, 4K",           4 },
-	{ "DLAA after scaling, turned 90",    5 },
+	{ "Picture cleaner after, 4K",        4 },
+	{ "Picture cleaner after, turned 90", 5 },
 };
 
 // A B8G8R8A8 picture turned as the renderer draws it at 90 degrees (FillVertices): the
@@ -131,13 +135,16 @@ static int RunMotionShare(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 		const bool bTurned = c.kind == 5;
 		const int cw = c.kind == 2 ? 1056 : (c.kind >= 4 ? (bTurned ? DH : DW) : SW);
 		const int ch = c.kind == 2 ? 594 : (c.kind >= 4 ? (bTurned ? DW : DH) : SH);
-		// Today: the consumer's own Optical Flow on its own picture.
-		CDlssStabilizer::FlowSettings ownFlow = bNR ? CDlssStabilizer::ForDlssNR(0) : CDlssStabilizer::ForDlssSR();
+		// Today: the consumer's own Optical Flow on its own picture; the Picture cleaner's own
+		// cleaning, as the filter runs it (CDlssStabilizer::ForDlaaCleaner), either way.
+		const bool bCleaner = c.kind >= 4;
+		CDlssStabilizer::FlowSettings ownFlow = bNR ? CDlssStabilizer::ForDlssNR(0)
+			: bCleaner ? CDlssStabilizer::ForDlaaCleaner() : CDlssStabilizer::ForDlssSR();
 		CDlssStabilizer own;
 		HRESULT hr = own.Create(dev, ctx, cw, ch, sp.InputLayout(), sp.VertexShader(), sp.SamplerPoint(), sp.SamplerLinear(), !bNR, ownFlow);
 		// Shared: the film's picture, at the finest any consumer asks for, as MeasureMotion
 		// works it out.
-		CMotionStage::FlowSettings flow = CDlssStabilizer::ForDlssSR();
+		CMotionStage::FlowSettings flow = bCleaner ? CDlssStabilizer::ForDlaaCleaner() : CDlssStabilizer::ForDlssSR();
 		flow.flowBlur = (c.kind == 1 || c.kind == 2) ? 0 : 1;
 		const auto Lines = [](double h) { return h / (h >= 1440 ? 4 : (h >= 720 ? 2 : 1)); };
 		const double lines = c.kind >= 4 ? Lines(DH) : (c.kind == 2 ? Lines(ch) : Lines(SH));
@@ -267,6 +274,79 @@ static int RunMotionShare(ID3D11Device* dev, ID3D11DeviceContext* ctx)
 			Check(bOk, std::format("{}, {}: {}", c.name, k == 0 ? "cleaned" : "raw",
 				bSame ? "the same vectors" : "no worse than today's").c_str());
 			failures += bOk ? 0 : 1;
+		}
+	}
+
+	// The strict vectors of a second PASS 4 against those of a stage that proves every vector.
+	if (bReady) {
+		CMotionStage::FlowSettings cameraFlow = CDlssStabilizer::ForDlssCamera();
+		CMotionStage::FlowSettings strictFlow = CDlssStabilizer::ForDlaaCleaner();
+		cameraFlow.flowFactor = strictFlow.flowFactor = 2.0f;   // the film's 1080 lines, about 540
+		cameraFlow.flowBlur = strictFlow.flowBlur = 1;
+		CMotionStage both, alone;
+		HRESULT hr = both.Create(dev, ctx, SW, SH, sp.InputLayout(), sp.VertexShader(), sp.SamplerPoint(), sp.SamplerLinear(), cameraFlow);
+		if (SUCCEEDED(hr)) {
+			hr = alone.Create(dev, ctx, SW, SH, sp.InputLayout(), sp.VertexShader(), sp.SamplerPoint(), sp.SamplerLinear(), strictFlow);
+		}
+		const bool bFlow = SUCCEEDED(hr) && both.HasFlow() && alone.HasFlow();
+		Check(bFlow, "the strict vectors beside the camera's: Optical Flow");
+		failures += bFlow ? 0 : 1;
+		Tex2D_t film[2];
+		for (int i = 0; bFlow && i < 2; i++) {
+			film[i].Create(dev, DXGI_FORMAT_B8G8R8A8_UNORM, SW, SH, Tex2D_DefaultShader);
+		}
+		CMotionStage::Output camera, strict, proved;
+		camera.kind = CMotionStage::Kind::Cleaned;
+		camera.width = SW;
+		camera.height = SH;
+		camera.bCut = true;
+		strict = camera;
+		strict.kind = CMotionStage::Kind::Strict;
+		proved = strict;
+		CMotionStage::Work workBoth, workAlone;
+		workBoth.bClean = workAlone.bClean = true;
+		workBoth.bCut = workAlone.bCut = true;
+		workBoth.strictProof = strictFlow.vectorProof;
+		double apart = 0, cameraApart = 0;
+		int pictures = 0;
+		bool bRead = bFlow;
+		for (const FgScene& s : kFgScenes) {
+			if (!bRead) {
+				break;
+			}
+			both.Reset();
+			alone.Reset();
+			FgFrame f;
+			for (int t = 0; t < kFgSteps && bRead; t++) {
+				MakeFgFrame(big, BW, BH, DW, DH, s, (float)t, f);
+				const std::vector<uint8_t> src = HalfBgra(f.bgra, DW, DH);
+				const int cur = t & 1;
+				ctx->UpdateSubresource(film[cur].pTexture, 0, nullptr, src.data(), 4 * SW, 0);
+				both.Measure(ctx, film[cur].pShaderResource, workBoth);
+				alone.Measure(ctx, film[cur].pShaderResource, workAlone);
+				// The camera model's taken first, as DLSS 5 NR's network takes them before the cleaner.
+				ID3D11Texture2D* pCamera = both.Vectors(ctx, 0, camera);
+				ID3D11Texture2D* pStrict = both.Vectors(ctx, 1, strict);
+				ID3D11Texture2D* pProved = alone.Vectors(ctx, 0, proved);
+				std::vector<float> ax, ay, bx, by, cx, cy;
+				bRead = pCamera && pStrict && pProved && ReadField(dev, ctx, pStrict, SW, SH, ax, ay)
+					&& ReadField(dev, ctx, pProved, SW, SH, bx, by) && ReadField(dev, ctx, pCamera, SW, SH, cx, cy);
+				for (size_t i = 0; bRead && i < ax.size(); i++) {
+					apart = std::max(apart, (double)std::hypot(ax[i] - bx[i], ay[i] - by[i]));
+					cameraApart = std::max(cameraApart, (double)std::hypot(cx[i] - bx[i], cy[i] - by[i]));
+				}
+				pictures += bRead ? 1 : 0;
+			}
+		}
+		if (bFlow) {
+			Check(bRead, "the strict vectors beside the camera's: read back");
+			failures += bRead ? 0 : 1;
+			Out("\n  The DLAA's strict vectors drawn beside the camera model's, against a stage proving every vector:\n"
+				"  %d pictures, %dx%d; apart at most %.6f px (the camera model's from the proved: %.3f px)\n",
+				pictures, SW, SH, apart, cameraApart);
+			const bool bSame = bRead && apart == 0.0;
+			Check(bSame, "the strict vectors beside the camera's: the same to the bit");
+			failures += bSame ? 0 : 1;
 		}
 	}
 

@@ -31,7 +31,7 @@
 // CMotionStage
 //
 // The motion of every picture, measured once, for everything that wants it: DLSS 5 NR and
-// its stabilizer, DLSS Super Resolution, the DLAA after scaling, and the pictures made for
+// its stabilizer, DLSS Super Resolution, the DLAA Picture cleaner, and the pictures made for
 // the cadence slips. Each of them used to run NVIDIA Optical Flow of its own -- two at once
 // with DLSS 5 NR and DLSS SR together, each with its own global motion and the second with
 // a scene cut detector of its own, and the cadence slips a third detector on the finished
@@ -47,9 +47,10 @@
 //   - with Work::bCut, whether the picture opens a new shot (cs_dlss_scene_cut.hlsl).
 // Each consumer then takes it in its own shape and at its own size (Vectors): the raw
 // vectors and the trust in them (PASS 1), which the stabilizer and a picture made between
-// two want; or the cleaned ones (PASS 3), which DLSS takes unless told otherwise (Settings_t::
-// iMotionDlss), sent out of the picture on a cut for DLSS SR and not for DLSS 5 NR, whose
-// network leaves no trail at one. A consumer whose picture is the stage's turned, flipped or
+// two want; or the cleaned ones (PASS 3), which each DLSS step takes unless told otherwise
+// (Settings_t::iMotionSR, iMotionNR, iMotionDlaa), the DLAA's proved a second time where another
+// step takes them unproved (Work::strictProof), sent out of the picture on a cut for DLSS SR and
+// the DLAA and not for DLSS 5 NR, whose network leaves no trail at one. A consumer whose picture is the stage's turned, flipped or
 // cut by a window (Place) gets them through a view of its own (ps_motion_view.hlsl), and so do
 // raw vectors sent out on a cut.
 //
@@ -84,6 +85,9 @@ public:
 		                                                      // flow frames (cs_dlss_global_refine.hlsl); 0: none
 		float globalNear   = 1.0f;                            // and the flow pixels a block's own vector may lie from it to take part
 		float globalRobust = 0.0f;                            // and groups past this times the median residual left out; 0: none
+		float globalBlur   = 0.0f;                            // and both frames blurred first by a Gaussian of this many flow pixels; 0: not
+		int   globalModel  = 0;                               // and what it models: 0 a translation; 1 a translation, a zoom
+		                                                      // and a rotation about the centre (GetGlobalMotion)
 		bool  cutDetect    = false;                           // with snap: on a cut (cs_dlss_scene_cut.hlsl) every vector leaves the
 		                                                      // picture, so that DLSS drops the history of the shot before
 		// What keeps its own vector: the mean of the trusted blocks around it that move
@@ -98,17 +102,29 @@ public:
 		float vectorReach   = 4.0f;                           // flow pixels on each side of the block centre the search compares
 		float vectorTexture = 0.02f;                          // the least luma deviation of that window for a search
 		float vectorEvidence = 2.0f;                          // with vectorShift: trusted blocks' worth that must share a motion
+		float vectorProof   = 0.0f;                           // with vectorRefine: how many times worse the global motion must match
+		                                                      // the frames than a kept vector for it to stay kept whole; 0: not asked
 		bool operator==(const FlowSettings&) const = default;
 	};
 
 	// What a picture's measurement goes on to: the global motion and the blocks for the
 	// cleaned vectors (needs FlowSettings::snap), and the cut test (needs cutDetect too).
+	// strictProof, with bClean: the blocks drawn a second time, each kept vector proved as
+	// FlowSettings::vectorProof proves it, for Kind::Strict -- unless the settings prove them
+	// already, when the cleaned vectors are those.
 	struct Work {
 		bool bClean = false;
 		bool bCut = false;
+		float strictProof = 0.0f;
 	};
 
-	enum class Kind { Raw, Cleaned };
+	// RawBack: the raw vectors the other way, from a pixel of the picture before to where it is
+	// now, out of the same measurement (PASS 1 on the engine's backward flow, which needs
+	// FlowSettings::bidirectional), with the trust in them; never sent out of the picture. What
+	// Edge Aegis checks EchoFG's Camera + raw against. Strict: the cleaned vectors with each
+	// kept vector proved (Work::strictProof), as the DLAA has them, for a consumer that wants
+	// them while another keeps the cleaned ones -- DLSS 5 NR's network beside the Picture cleaner.
+	enum class Kind { Raw, Cleaned, RawBack, Strict };
 
 	// Where a consumer's picture lies in the stage's: its pixel (x, y), from the corner, is
 	// the stage's (m[0] x + m[1] y + m[2], m[3] x + m[4] y + m[5]). Not mapped: the stage's
@@ -134,7 +150,7 @@ public:
 		Place place;
 		bool operator==(const Output&) const = default;
 	};
-	static constexpr int kSlots = 4;   // consumers at once, each in a slot of its own
+	static constexpr int kSlots = 6;   // consumers at once, each in a slot of its own
 
 	~CMotionStage() { Release(); m_CutOnly.Release(); }
 
@@ -188,8 +204,10 @@ public:
 	void ReleaseSlot(int slot);
 
 	// With Work::bClean, the picture's global motion as the last new picture measured it:
-	// RGBA32F 1x1, x and y and the median distance of the blocks to it in flow pixels, w
-	// the number of blocks. Null otherwise.
+	// RGBA32F 2x1, [0] x and y at the flow frame's centre and the median distance of the
+	// blocks to it in flow pixels, w the number of blocks; [1] x and y the zoom and rotation
+	// about the centre, flow pixels at half the frame's height, zero unless
+	// FlowSettings::globalModel (cs_dlss_global_refine.hlsl). Null otherwise.
 	ID3D11Texture2D* GetGlobalMotion() const { return m_pGlobalMotion; }
 	// With Work::bCut, what cs_dlss_scene_cut.hlsl said of the last new picture: R32F, [0]
 	// 1 on a cut, [1] the histogram distance, [2] the residual, [3] its ratio to the
@@ -218,7 +236,7 @@ private:
 		Output output;
 		Tex2D_t tex;                                   // RG16F
 		CComPtr<ID3D11RenderTargetView> pTarget;
-		Target confidence;                             // R8, Kind::Raw
+		Target confidence;                             // R8, Kind::Raw and RawBack
 		uint64_t drawnFor = 0;                         // the picture they were drawn for; 0: none yet
 	};
 
@@ -226,8 +244,12 @@ private:
 	HRESULT EnsureSlot(Slot& slot, const Output& output);
 	HRESULT EnsureBase(Kind kind, bool bCut);
 	void MeasureGlobalMotion(ID3D11DeviceContext* pContext, bool bCut);
-	void DrawRaw(ID3D11DeviceContext* pContext, ID3D11RenderTargetView* pMotion, ID3D11RenderTargetView* pConfidence, UINT w, UINT h);
-	void DrawCleaned(ID3D11DeviceContext* pContext, ID3D11RenderTargetView* pMotion, UINT w, UINT h, bool bCut);
+	void DrawRaw(ID3D11DeviceContext* pContext, ID3D11RenderTargetView* pMotion, ID3D11RenderTargetView* pConfidence, UINT w, UINT h,
+		bool bBackward = false);
+	void DrawCleaned(ID3D11DeviceContext* pContext, ID3D11RenderTargetView* pMotion, UINT w, UINT h, bool bCut, bool bStrict = false);
+	// The blocks Kind::Strict is drawn from: the second PASS 4's, or the cleaned ones when the
+	// settings prove them already.
+	ID3D11ShaderResourceView* StrictBlocks() const;
 	void DrawView(ID3D11DeviceContext* pContext, Slot& slot);
 	void Draw(ID3D11DeviceContext* pContext, ID3D11PixelShader* pShader,
 		std::initializer_list<ID3D11RenderTargetView*> targets, UINT width, UINT height,
@@ -240,20 +262,25 @@ private:
 	CComPtr<ID3D11PixelShader> m_pPSBlockMotion;
 	CComPtr<ID3D11PixelShader> m_pPSView;
 	CComPtr<ID3D11ComputeShader>       m_pCSGlobalMotion;
-	CComPtr<ID3D11Texture2D>           m_pGlobalMotion;       // RGBA32F 1x1, see GetGlobalMotion
+	CComPtr<ID3D11Texture2D>           m_pGlobalMotion;       // RGBA32F 2x1, see GetGlobalMotion
 	CComPtr<ID3D11ShaderResourceView>  m_pGlobalMotionView;
 	CComPtr<ID3D11UnorderedAccessView> m_pGlobalMotionTarget;
 	CComPtr<ID3D11ComputeShader>       m_pCSRefineStep;       // FlowSettings::globalRefine: its two passes
 	CComPtr<ID3D11ComputeShader>       m_pCSRefineSolve;
-	CComPtr<ID3D11Texture2D>           m_pRefinePartial[2];   // RGBA32F, a pixel per 16 x 16 group of the flow frame
-	CComPtr<ID3D11ShaderResourceView>  m_pRefinePartialView[2];
-	CComPtr<ID3D11UnorderedAccessView> m_pRefinePartialTarget[2];
+	CComPtr<ID3D11ComputeShader>       m_pCSRefineBlur;       // FlowSettings::globalBlur
+	CComPtr<ID3D11Texture2D>           m_pRefineFrame[3];     // R32F, flow size: the two frames blurred, and one direction of it
+	CComPtr<ID3D11ShaderResourceView>  m_pRefineFrameView[3];
+	CComPtr<ID3D11UnorderedAccessView> m_pRefineFrameTarget[3];
+	CComPtr<ID3D11Texture2D>           m_pRefinePartial[4];   // RGBA32F, a pixel per 16 x 16 group of the flow frame;
+	CComPtr<ID3D11ShaderResourceView>  m_pRefinePartialView[4];   // the last two for FlowSettings::globalModel
+	CComPtr<ID3D11UnorderedAccessView> m_pRefinePartialTarget[4];
 	CComPtr<ID3D11ComputeShader>       m_pCSSceneSums;        // the cut test: its two passes
 	CComPtr<ID3D11ComputeShader>       m_pCSSceneCut;
 	CComPtr<ID3D11Buffer>              m_pCutState;           // R32F x 16, see GetCutState
 	CComPtr<ID3D11ShaderResourceView>  m_pCutStateView;
 	CComPtr<ID3D11UnorderedAccessView> m_pCutStateTarget;
 	bool m_bCutStateStale = true;                             // to clear before the next picture: a reset, a new session
+	bool m_bGlobalStale = true;                               // the same for the global motion: its zoom is the next one's start
 	bool m_bCutMeasured = false;
 	bool m_bCleaned = false;                                  // the last new picture's blocks were drawn (PASS 4)
 	struct CutSlot {
@@ -268,11 +295,17 @@ private:
 	CQuadPass                  m_Pass;   // the constants and the quad every pass draws with
 
 	Target  m_BlockField[2];             // RGBA32F, a pixel per vector block: PASS 4, this picture and the last
+	Target  m_StrictField[2];            // the same, PASS 4 again with Work::strictProof
+	int     m_iStrictField = 0;
+	bool    m_bStrictHistory = false;    // m_StrictField[m_iStrictField] is the picture just before this one
+	bool    m_bStrictDrawn = false;      // the last new picture's strict blocks were drawn
 	Slot    m_slots[kSlots];
 	// What a mapped consumer's view is drawn from: the stage's own size.
 	Target  m_BaseRaw, m_BaseRawConfidence;   // RG16F, R8
 	Target  m_BaseCleaned[2];                 // RG16F: not sent out on a cut, sent out
-	uint64_t m_baseDrawnFor[3] = {};          // raw, cleaned, cleaned with the cut
+	Target  m_BaseRawBack, m_BaseRawBackConfidence;   // RG16F, R8
+	Target  m_BaseStrict[2];                  // RG16F: not sent out on a cut, sent out
+	uint64_t m_baseDrawnFor[6] = {};          // raw, cleaned, cleaned with the cut, raw backward, strict, strict with the cut
 
 	CDlssOpticalFlow m_Flow;
 

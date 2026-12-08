@@ -68,7 +68,23 @@ public:
 	// trusted blocks, refined on the flow frames with what moves on its own left out,
 	// and taken as it is however small: a film weaves, and a wall that moves half a
 	// pixel and is told it did not shimmered more than the source itself (--tsrclip).
+	// The vectors the Motion vectors group called Cleaned, the base of the two below; the
+	// bench's.
 	static FlowSettings ForDlssSR();
+
+	// The same with the global motion refined on the flow frames blurred, and as a camera
+	// that zooms and turns as well: the lists' Camera (MOTION_VEC_Camera, the Auto of DLSS SR's
+	// and DLSS 5 NR's), and the field under EchoFG's Camera + raw (MOTION_MADE_Merged).
+	static FlowSettings ForDlssCamera();
+
+	// The DLAA's Auto, the Picture cleaner's and DLSS SR's at a ratio of one: the camera
+	// model's, and a kept vector proved on the frames (FlowSettings::vectorProof), "camera,
+	// strict" in the statistics. Grain made 5 to 9 %
+	// of a background that only follows the camera keep a motion of its own, 2 pixels off,
+	// and cost the cleaning 0.3 to 1.2 dB; proved, 0.3 to 0.6 % do (--tdlaa). Not DLSS SR's as
+	// it enlarges: under heavy white grain the proof changes its mind from picture to picture,
+	// and DLSS SR's still frames lost up to 1.5 dB enlarging twice (--tsrstill).
+	static FlowSettings ForDlaaCleaner();
 
 	// What DLSS 5 NR's stabilizer runs with: Optical Flow on the working picture
 	// divided by factor (0: about 540 lines), its flow frame unblurred as the

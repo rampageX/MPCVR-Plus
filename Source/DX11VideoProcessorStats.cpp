@@ -177,7 +177,8 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	const UINT dstW = m_videoRect.Width();
 	const UINT dstH = m_videoRect.Height();
 	const bool bResized = m_srcRectWidth != dstW || m_srcRectHeight != dstH;
-	// The processor resizes on its first turn, or on its second after DLSS 5 NR.
+	// The processor resizes on its first turn, or on its second after DLSS 5 NR or the DLAA
+	// Picture cleaner before the resizing.
 	const bool bVPResizesHere = m_D3D11VP.IsReady() && VPResizesFirst() && !m_bVPScalingUseShaders && !m_bVPScaled;
 	if (m_D3D11VP.IsReady()) {
 		std::wstring text = std::format(L"D3D11 VP to {}", DXGIFormatToString(m_D3D11OutputFmt));
@@ -289,7 +290,40 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 				Ms(CGpuStageTimes::NRStabilize));
 		}
 	};
-	DlssNRSteps(false);
+
+	// The DLAA Picture cleaner where it runs, in the order it runs: before the resizing on the
+	// film at its own size, or after it at the size the picture is shown at; before DLSS 5 NR
+	// on the same side, or after it when asked to. Ticked and not running, the step says why,
+	// as DLSS SR's does.
+	const auto DlaaStep = [&](bool bAfterUpscale) {
+		if (!m_bDlaaAfterScaling || m_bDlssSR || bAfterUpscale != (m_iDlaaPlace != DLAA_PLACE_Before)) {
+			return;
+		}
+		if (m_bDlaaAfterActive && m_bDlaaAfterRan && m_DlssSR.IsFeatureReady()) {
+			// Its mode and preset, the last word of DLSS SR's own line, and the size it runs at.
+			const std::wstring sr = m_DlssSR.GetStatsLine();
+			const size_t space = sr.rfind(L' ');
+			const Tex2D_t* pOut = m_DlssSR.GetOutput();
+			Step(L"DLAA", std::format(L"DLSS SR {} at {}x{}", space == std::wstring::npos ? sr : sr.substr(space + 1),
+				pOut->desc.Width, pOut->desc.Height), Ms(CGpuStageTimes::SR));
+			if (!m_strDlssSRMotion.empty()) {
+				SubStep(L"motion", m_strDlssSRMotion, -1);
+			}
+		} else {
+			Step(L"DLAA", DlssSRSupportedHere() ? m_DlssSR.GetStatsLine() : std::wstring(L"not available on this adapter"), -1);
+		}
+	};
+	const auto DlssSteps = [&](bool bAfterUpscale) {
+		const bool bNRHere = m_bDlssNR && m_bDlssNRAfterUpscale == bAfterUpscale;
+		if (!(m_bDlaaAfterNR && bNRHere)) {
+			DlaaStep(bAfterUpscale);
+		}
+		DlssNRSteps(bAfterUpscale);
+		if (m_bDlaaAfterNR && bNRHere) {
+			DlaaStep(bAfterUpscale);
+		}
+	};
+	DlssSteps(false);
 
 	// The resizing, whoever does it, with all it cost: the resize shader, and before it
 	// the processor's second turn, DLSS SR or an mpv prescaler.
@@ -393,35 +427,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		}
 	}
 
-	// DLAA after the resizing, at the size the picture is shown at, in the order it runs:
-	// before DLSS 5 NR after the upscaling, or after it when asked to. Ticked and not
-	// running, the step says why, as DLSS SR's does.
-	const auto DlaaStep = [&]() {
-		if (!m_bDlaaAfterScaling || m_bDlssSR) {
-			return;
-		}
-		if (m_bDlaaAfterActive && m_bDlaaAfterRan && m_DlssSR.IsFeatureReady()) {
-			// Its mode and preset, the last word of DLSS SR's own line, and the size it runs at.
-			const std::wstring sr = m_DlssSR.GetStatsLine();
-			const size_t space = sr.rfind(L' ');
-			const Tex2D_t* pOut = m_DlssSR.GetOutput();
-			Step(L"DLAA", std::format(L"DLSS SR {} at {}x{}", space == std::wstring::npos ? sr : sr.substr(space + 1),
-				pOut->desc.Width, pOut->desc.Height), Ms(CGpuStageTimes::SR));
-			if (!m_strDlssSRMotion.empty()) {
-				SubStep(L"motion", m_strDlssSRMotion, -1);
-			}
-		} else {
-			Step(L"DLAA", DlssSRSupportedHere() ? m_DlssSR.GetStatsLine() : std::wstring(L"not available on this adapter"), -1);
-		}
-	};
-	const bool bNRAfterUpscale = m_bDlssNR && m_bDlssNRAfterUpscale;
-	if (!(m_bDlaaAfterNR && bNRAfterUpscale)) {
-		DlaaStep();
-	}
-	DlssNRSteps(true);
-	if (m_bDlaaAfterNR && bNRAfterUpscale) {
-		DlaaStep();
-	}
+	DlssSteps(true);
 
 	// Everything after the resize, at the size the picture is shown at.
 	{
@@ -480,11 +486,17 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 				text = std::format(L"interpolated frame {}x{}, not in the total", m_FrameMaker.Width(), m_FrameMaker.Height());
 				ms = m_FrameMaker.SynthMs();
 			}
-			// Asked for VFG: EchoFG until its model is loaded, and for good where it cannot be.
+			// Asked for VFG: its model, and the one asked for where that is too slow here (EchoFG
+			// makes a hiccup VFG has no time for); EchoFG until the model is loaded, and for good
+			// where it cannot be or the low model is too slow too.
 			const bool bVfg = m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && m_FrameMaker.VfgReady();
-			if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && !bVfg) {
+			if (bVfg) {
+				text = m_FrameMaker.VfgStatus() + L", " + text;
+			} else if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg) {
 				const std::wstring why = m_FrameMaker.VfgStatus();
 				text += std::format(L"; VFG {}", why.empty() ? std::wstring(L"not started") : why);
+			} else if (m_FrameMaker.SteppedOffVfg()) {
+				text += L"; VFG's low model is too slow here";
 			}
 			Line(bVfg ? L"    VFG" : L"    EchoFG", text, ms, false);
 		}
@@ -511,7 +523,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		const std::wstring rate = screen.target <= 0 ? std::wstring(L"every refresh")
 			: screen.bNone ? std::format(L"no {} Hz mode, every refresh", screen.target)
 			: every == 1 ? std::format(L"target {}", screen.target)
-			: std::format(L"target {}, {:.0f} Hz: every {}", screen.target, hz, every);
+			: std::format(L"target {}, {:.0f} Hz: {} refreshes each", screen.target, hz, every);
 		Line(L"  Frame gen", std::format(L"{}, {}", who, rate), m_FrameMaker.TimedCount() ? m_FrameMaker.SynthMs() : -1.0, false);
 		Line(L"    pictures", std::format(L"{} made, {} cuts, {} no time, {} skipped",
 			m_PresentSchedule.FramesMade(), m_PresentSchedule.FramesAtCut(), m_PresentSchedule.FramesNotMade(), m_PresentSchedule.FramesLate()),
@@ -526,7 +538,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		const double hz = 1000.0 / m_dRefreshPeriodMs;
 		const double filmMs = m_pFilter->m_FrameStats.GetAverageFrameDuration() / 10000.0 / (m_bDoubleFrames ? 2 : 1);
 		Line(L"  Frame gen", std::format(L"nothing to make: {:.3f} fps on {:.3f} Hz{}", 1000.0 / filmMs, hz,
-			asked == 1 ? std::wstring(L", every refresh has its picture") : std::format(L", every {}", asked)), -1.0, false);
+			asked == 1 ? std::wstring(L", every refresh has its picture") : std::format(L", {} refreshes each", asked)), -1.0, false);
 	}
 
 	// What the steps cost together, against the time a picture lasts: the first thing

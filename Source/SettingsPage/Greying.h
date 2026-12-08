@@ -55,24 +55,28 @@ struct Greying {
 	bool bUpscalingList;     // Upscaling, and its label
 	bool bDownscalingList;   // Downscaling, and its label
 	bool bSuperRes;          // Video Super Resolution, and its label
-	bool bCleaning;          // Deblocking and Debanding, and their levels
+	bool bCleaning;          // Deblocking and Debanding, and their levels: they step aside on a
+	                         // film RTX Video Super Resolution takes (SuperResCleans)
 	bool bLogo;              // Hide the channel logo, and its buttons: kept under RTX Video
 	                         // Super Resolution, which does not hide logos
 	bool bDlssSRBox;         // "Use DLSS Super Resolution for upscaling"
 	bool bDlssSRDlaaBox;     // its "Also run when no enlarging is needed (DLAA)", and the note
-	bool bDlssPresetList;    // the DLSS preset, which both use
-	bool bDlaaAfterBox;      // "Apply DLAA after scaling", and its note
-	bool bDlaaAfterNRBox;    // "Run it after DLSS 5 NR"
+	bool bDlssPresetList;    // DLSS Super Resolution's preset, and its label
+	bool bDlaaAfterBox;      // the Detail tab's "Apply DLAA Picture Cleaner"
+	bool bDlaaPlaceList;     // its Before / After scaling
+	bool bDlaaPresetList;    // its own preset, and the label
+	bool bDlaaAfterNRBox;    // its "Run it after DLSS 5 NR"
 	bool bHdrCurveBox;       // "Adjust the light of HDR pictures"
 	bool bHdrCurveValues;    // its preset, strength and values
 	bool bFrameGenList;      // Frame generation, and its label
 	bool bFrameGenTarget;    // its target rate, and its label and note
 	bool bFrameGenVfg;       // NVIDIA VFG's model, and its label
 	bool bCadenceSlips;      // the Presentation tab's two hiccup boxes
-	bool bMotionDlss;        // the vectors DLSS is given, and their label
+	bool bMotionSR;          // the vectors DLSS Super Resolution is given as it enlarges, and the label
+	bool bMotionNR;          // DLSS 5 NR's network's
+	bool bMotionDlaa;        // the DLAA's: the Picture cleaner's, DLSS Super Resolution's DLAA's
 	bool bMotionMade;        // what EchoFG's pictures stand on, and its label
-	bool bMotionEdgeAegis;   // Edge Aegis on EchoStorm's vectors
-	bool bMotionEdgeAegisHalf;   // and its half resolution on 4K pictures
+	bool bMotionEdgeAegisHalf;   // Edge Aegis at half resolution on 4K pictures
 	bool bMotionResolution;  // the motion vectors' resolution, its label and value
 };
 
@@ -96,7 +100,14 @@ inline Greying GreyingFor(const Settings_t& s, bool bWin8, bool bWin10, bool bDo
 	const bool bAllVPFormats = s.VPFmts.bNV12 && s.VPFmts.bP01x
 		&& s.VPFmts.bYUY2 && s.VPFmts.bOther;
 	const bool bVPAvailable = !(s.bUseD3D11 && !bWin8);   // no D3D11 VP on Windows 7
-	const bool bDlssSR = s.bUseD3D11 && s.bDlssSR;
+	// DLSS, its Super Resolution and its DLAA alike, is the 64-bit filter's: NGX has no 32-bit
+	// runtime. Ticked in the 32-bit one, it does nothing, and greys nothing.
+#ifdef _WIN64
+	constexpr bool kDlss = true;
+#else
+	constexpr bool kDlss = false;
+#endif
+	const bool bDlssSR = kDlss && s.bUseD3D11 && s.bDlssSR;
 	const bool bChromaToShaders = s.bUseD3D11 && s.bVPReplaceChroma;
 	const bool bVPTakesPicture = bAllVPFormats && bVPAvailable && !bDoViNow;
 	const bool bVPConverts = bVPTakesPicture && !bChromaToShaders;
@@ -120,24 +131,30 @@ inline Greying GreyingFor(const Settings_t& s, bool bWin8, bool bWin10, bool bDo
 #endif
 
 	// Deblocking and debanding clean the decoded planes before anything converts the
-	// picture, whoever does. RTX Video Super Resolution cleans the picture itself, in
-	// its own network: chosen, it takes the picture's cleaning over as it takes the
-	// resizing, and the two step aside rather than clean it twice. They are compute
-	// shaders: Direct3D 11.
-	g.bCleaning = s.bUseD3D11 && !(g.bSuperRes && s.iVPSuperRes != SUPERRES_Disable);
+	// picture, whoever does. They are compute shaders: Direct3D 11. RTX Video Super
+	// Resolution cleans the picture itself, in its own network, and they step aside for it
+	// rather than clean it twice -- on the films it takes, which their size decides
+	// (SuperResCleans), and on no other. They used to grey as soon as it was chosen, and a 4K
+	// film, which it does not take, was then cleaned by nobody.
+	g.bCleaning = s.bUseD3D11;
 	g.bLogo = s.bUseD3D11;
 
-	// DLSS Super Resolution, or DLSS's DLAA after whoever resized: one session, one or
-	// the other. The DLAA after scaling resizes nothing, so it leaves every list above as
-	// it found it. Ticked together -- a registry, a preset -- DLSS Super Resolution is
-	// the one that runs, and its box stays live so that it can be unticked.
-	const bool bDlaaAfter = s.bUseD3D11 && s.bDlaaAfterScaling;
-	g.bDlssSRBox = s.bUseD3D11 && (!bDlaaAfter || bDlssSR);
+	// DLSS Super Resolution, or DLSS's DLAA as the Picture cleaner on the Detail tab: one
+	// session, one or the other. The cleaner resizes nothing, before the resizing or after
+	// it, so it leaves every list above as it found it: before it, the processor that resizes
+	// does so on a second turn (CDX11VideoProcessor::VPScalePass). Ticked together -- a
+	// registry, a preset -- DLSS Super Resolution is the one that runs, and its box stays live
+	// so that it can be unticked. Each has its own preset.
+	const bool bCleaner = kDlss && s.bUseD3D11 && s.bDlaaAfterScaling && !bDlssSR;
+	g.bDlssSRBox = kDlss && s.bUseD3D11 && (!s.bDlaaAfterScaling || bDlssSR);
 	g.bDlssSRDlaaBox = bDlssSR;
-	g.bDlssPresetList = bDlssSR || bDlaaAfter;
-	g.bDlaaAfterBox = s.bUseD3D11 && !bDlssSR;
-	// Where DLSS 5 NR runs before the upscaling, the DLAA is after it whatever the box says.
-	g.bDlaaAfterNRBox = bDlaaAfter && !bDlssSR && s.bDlssNR && s.bDlssNRAfterUpscale;
+	g.bDlssPresetList = bDlssSR;
+	g.bDlaaAfterBox = kDlss && s.bUseD3D11 && !bDlssSR;
+	g.bDlaaPlaceList = bCleaner;
+	g.bDlaaPresetList = bCleaner;
+	// Before DLSS 5 NR or after it, where the network runs on the same side of the resizing.
+	const bool bCleanerAfter = s.iDlaaPlace != DLAA_PLACE_Before;
+	g.bDlaaAfterNRBox = bCleaner && s.bDlssNR && s.bDlssNRAfterUpscale == bCleanerAfter;
 
 	// The HDR curve is a Direct3D 11 step on a picture that leaves in HDR, which needs
 	// Windows 10. Whether this film leaves in HDR is not asked: the box is for every film,
@@ -151,21 +168,48 @@ inline Greying GreyingFor(const Settings_t& s, bool bWin8, bool bWin10, bool bDo
 	const bool bRenderAhead = s.bUseD3D11 && s.bDlssRenderAhead;
 	g.bFrameGenList = bRenderAhead;
 	g.bFrameGenTarget = bRenderAhead && s.iFrameGen != FRAMEGEN_Off;
-	g.bFrameGenVfg = bRenderAhead && (s.iFrameGen == FRAMEGEN_Auto || s.iFrameGen == FRAMEGEN_Vfg);
+	// VFG's model where VFG may make the pictures: the frame generation at Auto or VFG, or with it
+	// off the hiccups' interpolated frame, VFG's where it runs and has the time.
+	g.bFrameGenVfg = bRenderAhead && (s.iFrameGen == FRAMEGEN_Auto || s.iFrameGen == FRAMEGEN_Vfg
+		|| (s.iFrameGen == FRAMEGEN_Off && s.iCadenceSlips == CADENCE_SLIPS_OnCutOrMade));
 	g.bCadenceSlips = bRenderAhead && s.iFrameGen == FRAMEGEN_Off;
 
-	// The motion vectors, measured once for all who take them (MeasureMotion): DLSS's with any
-	// DLSS step asked for; EchoFG's where EchoFG may make pictures -- the frame generation
-	// unless NVIDIA VFG alone is asked for, or with it off the hiccups' made pictures, Edge Aegis
-	// and EchoStorm's size included. The resolution with either, and with VFG, which measures its
-	// own motion at it too.
-	g.bMotionDlss = s.bUseD3D11 && (s.bDlssNR || s.bDlssSR || s.bDlaaAfterScaling);
+	// The motion vectors, measured once for all who take them (MeasureMotion), each step's list
+	// live with the step asked for: DLSS Super Resolution; DLSS 5 NR; the DLAA, the Picture
+	// cleaner or DLSS Super Resolution's own; EchoFG where it may make pictures -- the frame
+	// generation unless NVIDIA VFG alone is asked for, or with it off the hiccups' made pictures,
+	// EchoStorm's size included. Edge Aegis's half resolution with an entry that has Edge Aegis.
+	// The resolution with any of them, and with VFG, which measures its own motion at it too.
+	g.bMotionSR = bDlssSR;
+	g.bMotionNR = s.bUseD3D11 && s.bDlssNR;
+	g.bMotionDlaa = bCleaner || (bDlssSR && s.bDlssSRDlaa);
 	g.bMotionMade = bRenderAhead && (s.iFrameGen == FRAMEGEN_Auto || s.iFrameGen == FRAMEGEN_EchoFG
 		|| (s.iFrameGen == FRAMEGEN_Off && s.iCadenceSlips == CADENCE_SLIPS_OnCutOrMade));
-	// Edge Aegis is for EchoStorm's vectors, and is live with them asked for; Optical Flow's are
-	// taken as they are.
-	g.bMotionEdgeAegis = g.bMotionMade && s.iMotionMade == MOTION_MADE_EchoStorm;
-	g.bMotionEdgeAegisHalf = g.bMotionEdgeAegis && s.bMotionEdgeAegis;
-	g.bMotionResolution = g.bMotionDlss || g.bMotionMade || g.bFrameGenVfg;
+	g.bMotionEdgeAegisHalf = g.bMotionMade && (s.iMotionMade == MOTION_MADE_Merged || s.iMotionMade == MOTION_MADE_EchoStormAegis);
+	g.bMotionResolution = g.bMotionSR || g.bMotionNR || g.bMotionDlaa || g.bMotionMade || g.bFrameGenVfg;
 	return g;
+}
+
+// The sources RTX Video Super Resolution takes at each of its sizes, as CD3D11VP::SetSuperRes
+// asks the driver for it: no larger either way round, 1080p with a little to spare.
+inline bool SuperResTakesSize(int iSuperRes, unsigned w, unsigned h)
+{
+	const unsigned longSide = w >= h ? w : h;
+	const unsigned shortSide = w >= h ? h : w;
+	switch (iSuperRes) {
+	case SUPERRES_SD:    return longSide <= 1024 && shortSide <= 576;
+	case SUPERRES_720p:  return longSide <= 1280 && shortSide <= 720;
+	case SUPERRES_1080p: return longSide <= 2048 && shortSide <= 1088;
+	case SUPERRES_1440p: return longSide <= 2560 && shortSide <= 1440;
+	}
+	return false;
+}
+
+// Whether RTX Video Super Resolution takes a film of this size, so that deblocking and
+// debanding step aside for it (CDX11VideoProcessor::CleaningAllowed): chosen and live, and the
+// film within its size.
+inline bool SuperResCleans(const Settings_t& s, bool bWin8, bool bWin10, bool bDoViNow, unsigned w, unsigned h)
+{
+	return GreyingFor(s, bWin8, bWin10, bDoViNow).bSuperRes && s.iVPSuperRes != SUPERRES_Disable
+		&& SuperResTakesSize(s.iVPSuperRes, w, h);
 }

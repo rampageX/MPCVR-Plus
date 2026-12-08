@@ -195,6 +195,7 @@
 #define IDF_PS_11_MPV_CHROMA_PLANE      1953
 #define IDF_PS_11_MPV_COMBINE_AR        1954
 #define IDF_PS_11_MPV_CHROMA_AR         1955
+#define IDF_CS_11_DLSS_GLOBAL_BLUR      1956
 // EchoStorm's motion estimate and its FlowFix (Source/FrameGen/echo), numbered as the
 // frame generation branch numbers them
 #define IDF_CS_11_ECHO_LUMA             2100
@@ -231,6 +232,7 @@
 #define IDF_CS_11_EDGE_DOWN             2127
 #define IDF_CS_11_EDGE_VECDOWN          2128
 #define IDF_CS_11_EDGE_UP               2129
+#define IDF_CS_11_EDGE_MERGE            2130
 #define IDC_EDIT1                       1001
 #define IDC_EDIT2                       1002
 #define IDC_EDIT_DISPLAYMAX             1003
@@ -424,7 +426,6 @@
 #define IDC_DEBLOCK_LEVEL                  1353
 #define IDC_DEBLOCK_LEVEL_TEXT             1354
 #define IDC_DEBAND                         1355
-#define IDC_STATIC_DEBAND_LEVEL            1356
 #define IDC_DEBAND_LEVEL                   1357
 #define IDC_DEBAND_LEVEL_TEXT              1358
 #define IDC_STATIC_CLEAN_NOTE              1359
@@ -461,7 +462,6 @@
 #define IDC_STATIC_DLAA_AFTER_NOTE         1388
 #define IDC_DLAA_AFTER_NR                  1389
 // The DLAA after scaling's box had this number; it is in DLSS Super Resolution's now.
-#define IDC_MOTION_EDGE_AEGIS              1390
 // The HDR curve's tab (Source/HdrCurve.h): 1391-1399, then the numbers left free below,
 // 1293-1299, 1223, 1234-1236 and 1264. The labels have numbers so that they grey with
 // their boxes.
@@ -500,6 +500,18 @@
 #define IDC_STATIC_FRAMEGEN_VFG            4030
 #define IDC_FRAMEGEN_VFG                   4031
 #define IDC_MOTION_EDGE_AEGIS_HALF         4032
+// The DLAA Picture cleaner's group on the Detail tab; its box and its order after DLSS 5 NR
+// keep the numbers they had on the Scaling tab (IDC_DLAA_AFTER, IDC_DLAA_AFTER_NR).
+#define IDC_CARD_DLAA                      4033
+#define IDC_DLAA_PLACE                     4034
+#define IDC_STATIC_DLAA_PRESET             4035
+#define IDC_DLAA_PRESET                    4036
+// The Motion vectors group's lists for DLSS 5 NR and the DLAA; DLSS SR's and EchoFG's keep the
+// numbers of the two lists they were (IDC_MOTION_DLSS, IDC_MOTION_MADE).
+#define IDC_STATIC_MOTION_NR               4037
+#define IDC_MOTION_NR                      4038
+#define IDC_STATIC_MOTION_DLAA             4039
+#define IDC_MOTION_DLAA                    4040
 #define IDC_STATIC_SDRTM                1066
 #define IDC_COMBO_SDRTM                 1067
 #define IDC_STATIC_DVTM                 1068

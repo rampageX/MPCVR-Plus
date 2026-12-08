@@ -100,7 +100,7 @@ void CDX11VideoProcessor::ReadPresentSchedule()
 // come back within a minute, renewing is not what it needs, and it is not tried again on
 // this swap chain.
 //
-// The setting (Frame Pacing Workarounds, bSwapChainRenew) unticked, or MPCVR_SWAPCHAIN_RENEW=0 in the
+// The setting (Frame pacing workarounds, bSwapChainRenew) unticked, or MPCVR_SWAPCHAIN_RENEW=0 in the
 // environment, leaves them held back, with a note in the trace each time the swap chain
 // would have been renewed: the system's own tools see what holds them back only while it
 // lasts.
@@ -258,8 +258,9 @@ void CDX11VideoProcessor::NoteDlssForTrace()
 	if (m_bDlssSR) {
 		note += std::format(L" SR {} ({})", m_bDlssSRActive ? L"on" : L"off", GetDlssSRStatus());
 	} else if (m_bDlaaAfterScaling) {
-		// DLSS SR's session, run after the resizing: its pictures count as SR's in the trace.
-		note += std::format(L" DLAA after scaling {} ({})", m_bDlaaAfterActive ? L"on" : L"off", GetDlssSRStatus());
+		// DLSS SR's session, run as the Picture cleaner: its pictures count as SR's in the trace.
+		note += std::format(L" DLAA cleaner {} scaling {} ({})", m_iDlaaPlace == DLAA_PLACE_Before ? L"before" : L"after",
+			m_bDlaaAfterActive ? L"on" : L"off", GetDlssSRStatus());
 	}
 	if (!m_bDlssNR && !m_bDlssSR && !m_bDlaaAfterScaling) {
 		note += L" none asked for";

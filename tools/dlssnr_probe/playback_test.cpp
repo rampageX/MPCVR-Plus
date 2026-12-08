@@ -163,9 +163,11 @@ static int g_filmFrameGenTarget = 0; // --fgtarget N: at N pictures a second, th
 static int g_filmFrameGenTargetTo = -1; // --fgtargetto N: and changed to N three seconds in, as Apply does
 static int g_filmFrameGenTo = -1;       // --framegento N: or the frame generation itself
 static int g_filmVfgQuality = -1; // --vfgquality 0..2: NVIDIA VFG's model (FRAMEGEN_VFG_*)
-static int g_filmMotionDlss = -1; // --motiondlss 0|1: the vectors DLSS is given (MOTION_DLSS_*)
-static int g_filmMotionMade = -1; // --motionmade 0..3: what EchoFG's pictures stand on (MOTION_MADE_*)
-static int g_filmEdgeAegis = -1;  // --edgeaegis 0|1|2: Edge Aegis on EchoStorm's vectors; 2, at half resolution on 4K pictures
+static int g_filmMotionSR = -1;   // --motionsr 0..2: the vectors DLSS SR is given as it enlarges (MOTION_VEC_*)
+static int g_filmMotionNR = -1;   // --motionnr 0..2: DLSS 5 NR's network's
+static int g_filmMotionDlaa = -1; // --motiondlaa 0..2: the DLAA's, the Picture cleaner's and DLSS SR's own
+static int g_filmMotionMade = -1; // --motionmade 0..6: what EchoFG's pictures stand on (MOTION_MADE_*)
+static int g_filmEdgeAegisHalf = -1; // --edgeaegishalf 0|1: Edge Aegis at half resolution on 4K pictures
 static int g_filmFlowDivider = -1; // --flowdivider 0..5: Optical Flow's resolution (DLSSNR_FLOW_*)
 static int g_filmNRStab = -1;      // --nrstab 0..100: DLSS 5 NR's stabilizer; at 0 the network keeps its vectors
 static int g_filmPeakCuts = -1;   // --peakcuts 0|1: the measured peak starts over at a cut
@@ -187,7 +189,8 @@ static int g_frameSeconds = 0;         // --frame N: the page inside a real prop
 static bool g_bThemedHost = false;     // --themed: and a player that paints it
 static bool g_bDlaa = false;           // --dlaa: let DLSS SR run without enlarging
 static bool g_bDlaaAfter = false;      // --dlaaafter: DLSS's DLAA after whoever resized, DLSS SR off
-static bool g_bDlaaAfterNR = false;    // --dlaaafternr: and after DLSS 5 NR where that runs after the upscaling
+static bool g_bDlaaAfterNR = false;    // --dlaaafternr: and after DLSS 5 NR where that runs on its side of the resizing
+static bool g_bDlaaBefore = false;     // --dlaabefore: the same Picture cleaner before the resizing, on the film's size
 static bool g_bAfterNR = false;        // --afternr: who enlarges what DLSS 5 NR leaves, on a real film (--file)
 static bool g_bNRAfter = false;        // --nrafter: DLSS 5 NR applied after the upscaling, the processor's one turn enlarging
 static bool g_bVPTurns = false;        // --vpturns: who enlarges, without DLSS, the desktop read unclipped (--file)
@@ -1092,6 +1095,8 @@ struct Result {
 	std::vector<float> stillLinear; // --vpturns: the same, unclipped scRGB
 	double stillMean = 0, stillP99 = 0, stillPeak = 0, stillColour = 0, stillAbove = 0, stillDetail = 0;
 	DXGI_FORMAT stillFormat = DXGI_FORMAT_UNKNOWN;  // what the desktop frame came in
+	std::string seekNote;           // --seek not where it was asked, and what was done about it
+	bool bSeekFailed = false;       // and the still not taken, the film being somewhere else
 	double stopSeconds[3] = {};
 	bool bSnapshotChanged = false;  // --aftergrab: the screen was not the same after a snapshot
 	int curveFailures = 0;          // --hdrcurve: what the curve did on the screen, against what it is for
@@ -1805,11 +1810,13 @@ static int ShowGreying()
 		  "Upscaling and Super Resolution and leave Downscaling live."
 		: "DLSS 5 NR changes no line, and DLSS SR takes the enlarging.");
 
-	// The artifact removal: RTX Video Super Resolution cleans the picture itself, so
-	// the two boxes step aside when it is chosen and able to run, and only then. The
-	// renderer asks the same function (CDX11VideoProcessor::CleaningAllowed).
-	printf("\nthe artifact removal, against RTX Video Super Resolution\n\n");
-	printf("%-10s %-9s %-8s %-9s %-9s %-9s\n", "superres", "resizing", "prepass", "superres", "cleaning", "logo");
+	// The artifact removal: RTX Video Super Resolution cleans the picture itself, so the
+	// two step aside on the films it takes -- chosen, able to run, and the film within the
+	// size chosen -- and only there; the boxes stay live, since a film larger is cleaned. The
+	// renderer asks the same functions (CDX11VideoProcessor::CleaningAllowed).
+	printf("\nthe artifact removal, against RTX Video Super Resolution (up to 1080p)\n\n");
+	printf("%-10s %-9s %-8s %-9s %-9s %-9s %-11s %-11s\n", "superres", "resizing", "prepass", "superres", "cleaning", "logo",
+		"1080p film", "4K film");
 	int wrongClean = 0;
 	for (const bool bVsr : { false, true }) {
 		for (const bool bResizing : { true, false }) {
@@ -1822,20 +1829,41 @@ static int ShowGreying()
 				sets.bVPReplaceChroma = bPrepass;
 				sets.iVPSuperRes = bVsr ? SUPERRES_1080p : SUPERRES_Disable;
 				const Greying g = GreyingFor(sets, true, true, false);
-				const bool bExpected = !(bVsr && bResizing && !bPrepass);
+				const bool bTakes = bVsr && bResizing && !bPrepass;
+				const bool bAside1080 = SuperResCleans(sets, true, true, false, 1920, 1080);
+				const bool bAside4K = SuperResCleans(sets, true, true, false, 3840, 2160);
 				// Hiding the logo stays live whatever Super Resolution does: it does not hide logos.
-				const bool bWrong = g.bCleaning != bExpected || !g.bLogo;
+				const bool bWrong = !g.bCleaning || !g.bLogo || bAside1080 != bTakes || bAside4K;
 				wrongClean += bWrong;
-				printf("%-10s %-9s %-8s %-9s %-9s %-9s%s\n",
+				printf("%-10s %-9s %-8s %-9s %-9s %-9s %-11s %-11s%s\n",
 					(bResizing && !bPrepass) ? (bVsr ? "chosen" : "off") : "",
 					bResizing ? "ticked" : "off",
 					bPrepass ? "on" : "off",
 					g.bSuperRes ? "live" : "GREYED",
 					g.bCleaning ? "live" : "GREYED",
 					g.bLogo ? "live" : "GREYED",
+					bAside1080 ? "steps aside" : "cleaned",
+					bAside4K ? "steps aside" : "cleaned",
 					bWrong ? "   <-- WRONG" : "");
 			}
 		}
+	}
+	// Each size's bound, as CD3D11VP::SetSuperRes asks the driver for it, either way round.
+	{
+		const struct { int size; unsigned w, h; bool bTaken; } bounds[] = {
+			{ SUPERRES_SD, 1024, 576, true }, { SUPERRES_SD, 1280, 720, false }, { SUPERRES_SD, 576, 1024, true },
+			{ SUPERRES_720p, 1280, 720, true }, { SUPERRES_720p, 1920, 800, false },
+			{ SUPERRES_1080p, 2048, 1088, true }, { SUPERRES_1080p, 1920, 1090, false }, { SUPERRES_1080p, 1080, 1920, true },
+			{ SUPERRES_1440p, 2560, 1440, true }, { SUPERRES_1440p, 3840, 1600, false },
+			{ SUPERRES_Disable, 640, 360, false },
+		};
+		int wrongSize = 0;
+		for (const auto& b : bounds) {
+			wrongSize += SuperResTakesSize(b.size, b.w, b.h) != b.bTaken;
+		}
+		printf("%-10s Super Resolution's sizes: %d of %d bounds wrong%s\n", "", wrongSize, (int)std::size(bounds),
+			wrongSize ? "   <-- WRONG" : "");
+		wrongClean += wrongSize;
 	}
 	{
 		Settings_t sets;
@@ -1847,56 +1875,67 @@ static int ShowGreying()
 			bWrong ? "   <-- WRONG" : "");
 	}
 	printf("\n%s\n", wrongClean
-		? "The cleaning has to grey where Super Resolution is chosen and live, and nowhere else; the\n"
-		  "logo's hiding only under Direct3D 9."
-		: "The cleaning steps aside for Super Resolution chosen and live, and for nothing else; the\n"
-		  "logo's hiding stays live with it.");
+		? "The cleaning has to stay live, and step aside on the films Super Resolution chosen and live\n"
+		  "takes, and on no other; it and the logo's hiding grey only under Direct3D 9."
+		: "The cleaning stays live, and steps aside on the films Super Resolution chosen and live takes,\n"
+		  "and on no other; the logo's hiding stays live with it.");
 	wrong += wrongClean;
 
-	// DLSS's DLAA after scaling against DLSS Super Resolution: one or the other, DLSS SR
-	// winning when the two are found ticked, the preset live for either, the order against
-	// DLSS 5 NR only where the network runs after the upscaling; and the DLAA, which
-	// resizes nothing, leaving every list as it was without it.
-	printf("\nDLAA after scaling, against DLSS Super Resolution\n\n");
-	printf("%-9s %-11s %-9s %-8s %-8s %-7s %-10s %-9s %-6s\n",
-		"DLSS SR", "DLAA after", "NR after", "SR box", "SR DLAA", "preset", "DLAA box", "its order", "lists");
+	// DLSS's DLAA as the Picture cleaner against DLSS Super Resolution: one or the other, DLSS
+	// SR winning when the two are found ticked, each with its own preset; the cleaner's place
+	// and preset with the cleaner; its order against DLSS 5 NR only where the network runs on
+	// the same side of the resizing; and the cleaner, which resizes nothing before the resizing
+	// or after it, leaving every list as it was without it.
+	printf("\nThe DLAA Picture cleaner, against DLSS Super Resolution\n\n");
+	printf("%-8s %-8s %-7s %-7s %-7s %-8s %-9s %-7s %-7s %-7s %-9s %-6s\n",
+		"DLSS SR", "cleaner", "place", "NR", "SR box", "SR DLAA", "SR preset", "box", "place", "preset", "its order", "lists");
 	int wrongDlaa = 0;
 	for (const bool bSR : { false, true }) {
-		for (const bool bDlaa : { false, true }) {
-			for (const bool bNRAfter : { false, true }) {
-				Settings_t sets;
-				sets.bUseD3D11 = true;
-				sets.bVPScaling = true;
-				sets.VPFmts.bNV12 = sets.VPFmts.bP01x = sets.VPFmts.bYUY2 = sets.VPFmts.bOther = true;
-				sets.bDlssNR = true;
-				sets.bDlssNRAfterUpscale = bNRAfter;
-				sets.bDlssSR = bSR;
-				sets.bDlaaAfterScaling = bDlaa;
-				const Greying g = GreyingFor(sets, true, true, false);
-				Settings_t plain = sets;
-				plain.bDlaaAfterScaling = false;
-				const Greying p = GreyingFor(plain, true, true, false);
-				const bool bListsKept = g.bUpscalingList == p.bUpscalingList && g.bDownscalingList == p.bDownscalingList
-					&& g.bSuperRes == p.bSuperRes && g.bVPResizingBox == p.bVPResizingBox && g.bChromaList == p.bChromaList;
-				const bool bWrong = g.bDlssSRBox != (bSR || !bDlaa) || g.bDlssSRDlaaBox != bSR
-					|| g.bDlssPresetList != (bSR || bDlaa) || g.bDlaaAfterBox != !bSR
-					|| g.bDlaaAfterNRBox != (!bSR && bDlaa && bNRAfter) || !bListsKept;
-				wrongDlaa += bWrong;
-				printf("%-9s %-11s %-9s %-8s %-8s %-7s %-10s %-9s %-6s%s\n",
-					bSR ? "ticked" : "off", bDlaa ? "ticked" : "off", bNRAfter ? "yes" : "no",
-					g.bDlssSRBox ? "live" : "GREYED", g.bDlssSRDlaaBox ? "live" : "GREYED",
-					g.bDlssPresetList ? "live" : "GREYED", g.bDlaaAfterBox ? "live" : "GREYED",
-					g.bDlaaAfterNRBox ? "live" : "GREYED", bListsKept ? "kept" : "MOVED",
-					bWrong ? "   <-- WRONG" : "");
+		for (const bool bClean : { false, true }) {
+			for (const int place : { (int)DLAA_PLACE_Before, (int)DLAA_PLACE_After }) {
+				for (const int nr : { 0, 1, 2 }) {   // off, before the resizing, after it
+					Settings_t sets;
+					sets.bUseD3D11 = true;
+					sets.bVPScaling = true;
+					sets.VPFmts.bNV12 = sets.VPFmts.bP01x = sets.VPFmts.bYUY2 = sets.VPFmts.bOther = true;
+					sets.bDlssNR = nr != 0;
+					sets.bDlssNRAfterUpscale = nr == 2;
+					sets.bDlssSR = bSR;
+					sets.bDlaaAfterScaling = bClean;
+					sets.iDlaaPlace = place;
+					const Greying g = GreyingFor(sets, true, true, false);
+					Settings_t plain = sets;
+					plain.bDlaaAfterScaling = false;
+					const Greying p = GreyingFor(plain, true, true, false);
+					const bool bListsKept = g.bUpscalingList == p.bUpscalingList && g.bDownscalingList == p.bDownscalingList
+						&& g.bSuperRes == p.bSuperRes && g.bVPResizingBox == p.bVPResizingBox && g.bChromaList == p.bChromaList;
+					const bool bCleaner = !bSR && bClean;
+					const bool bSameSide = nr != 0 && (nr == 2) == (place == DLAA_PLACE_After);
+					const bool bWrong = g.bDlssSRBox != (bSR || !bClean) || g.bDlssSRDlaaBox != bSR
+						|| g.bDlssPresetList != bSR || g.bDlaaAfterBox != !bSR
+						|| g.bDlaaPlaceList != bCleaner || g.bDlaaPresetList != bCleaner
+						|| g.bDlaaAfterNRBox != (bCleaner && bSameSide) || !bListsKept;
+					wrongDlaa += bWrong;
+					printf("%-8s %-8s %-7s %-7s %-7s %-8s %-9s %-7s %-7s %-7s %-9s %-6s%s\n",
+						bSR ? "ticked" : "off", bClean ? "ticked" : "off", place == DLAA_PLACE_Before ? "before" : "after",
+						nr == 0 ? "off" : nr == 1 ? "before" : "after",
+						g.bDlssSRBox ? "live" : "GREYED", g.bDlssSRDlaaBox ? "live" : "GREYED",
+						g.bDlssPresetList ? "live" : "GREYED", g.bDlaaAfterBox ? "live" : "GREYED",
+						g.bDlaaPlaceList ? "live" : "GREYED", g.bDlaaPresetList ? "live" : "GREYED",
+						g.bDlaaAfterNRBox ? "live" : "GREYED", bListsKept ? "kept" : "MOVED",
+						bWrong ? "   <-- WRONG" : "");
+				}
 			}
 		}
 	}
 	printf("\n%s\n", wrongDlaa
-		? "DLSS SR and the DLAA after scaling have to grey each other, DLSS SR's box staying live\n"
-		  "when both are ticked; the DLAA's order only with DLSS 5 NR after the upscaling; and the\n"
-		  "DLAA has to leave every list as it is without it."
-		: "DLSS SR and the DLAA after scaling grey each other, the preset serves both, and the DLAA\n"
-		  "leaves every list as it is without it.");
+		? "DLSS SR and the Picture cleaner have to grey each other, DLSS SR's box staying live when both\n"
+		  "are ticked, each with its own preset; the cleaner's place and preset with it, its order only\n"
+		  "with DLSS 5 NR on the same side of the resizing; and the cleaner has to leave every list as it\n"
+		  "is without it."
+		: "DLSS SR and the Picture cleaner grey each other, each with its own preset; the cleaner's place\n"
+		  "and preset follow it, its order DLSS 5 NR on the same side; and it leaves every list as it is\n"
+		  "without it.");
 	wrong += wrongDlaa;
 
 	// The HDR curve: its box with Direct3D 11 on Windows 10, its values with the box; and it
@@ -1937,15 +1976,17 @@ static int ShowGreying()
 	// a generator chosen, VFG's model with a choice that may ask for VFG; the hiccup boxes of the
 	// Presentation tab only with it off; and nothing else on the page moves with it.
 	printf("\nThe frame generation\n\n");
-	printf("%-9s %-9s %-9s %-8s %-8s %-9s %-8s %-6s\n", "D3D11", "ahead", "frame gen", "list", "rate", "VFG model", "hiccups", "others");
+	printf("%-9s %-9s %-9s %-8s %-8s %-8s %-9s %-8s %-6s\n", "D3D11", "ahead", "frame gen", "made", "list", "rate", "VFG model", "hiccups", "others");
 	int wrongFg = 0;
 	for (const bool bD3D11 : { false, true }) {
 		for (const bool bAhead : { false, true }) {
 			for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG }) {
+			for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 				Settings_t sets;
 				sets.bUseD3D11 = bD3D11;
 				sets.bDlssRenderAhead = bAhead;
 				sets.iFrameGen = fg;
+				sets.iCadenceSlips = slips;
 				const Greying g = GreyingFor(sets, true, true, false);
 				Settings_t plain = sets;
 				plain.iFrameGen = FRAMEGEN_Off;
@@ -1955,80 +1996,99 @@ static int ShowGreying()
 					&& g.bDlssSRBox == p.bDlssSRBox && g.bDlaaAfterBox == p.bDlaaAfterBox && g.bHdrCurveBox == p.bHdrCurveBox;
 				const bool bList = bD3D11 && bAhead;
 				const bool bWrong = g.bFrameGenList != bList || g.bFrameGenTarget != (bList && fg != FRAMEGEN_Off)
-					|| g.bFrameGenVfg != (bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_Vfg))
+					|| g.bFrameGenVfg != (bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_Vfg
+						|| (fg == FRAMEGEN_Off && slips == CADENCE_SLIPS_OnCutOrMade)))
 					|| g.bCadenceSlips != (bList && fg == FRAMEGEN_Off) || !bOthersKept;
 				wrongFg += bWrong;
-				printf("%-9s %-9s %-9s %-8s %-8s %-9s %-8s %-6s%s\n", bD3D11 ? "yes" : "no", bAhead ? "on" : "off",
+				printf("%-9s %-9s %-9s %-8s %-8s %-8s %-9s %-8s %-6s%s\n", bD3D11 ? "yes" : "no", bAhead ? "on" : "off",
 					fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : "EchoFG",
+					slips == CADENCE_SLIPS_OnCutOrMade ? "ticked" : "-",
 					g.bFrameGenList ? "live" : "GREYED", g.bFrameGenTarget ? "live" : "GREYED", g.bFrameGenVfg ? "live" : "GREYED",
 					g.bCadenceSlips ? "live" : "GREYED", bOthersKept ? "kept" : "MOVED", bWrong ? "   <-- WRONG" : "");
+			}
 			}
 		}
 	}
 	printf("\n%s\n", wrongFg
 		? "The frame generation's list has to be live with Direct3D 11 and render ahead, its rate with a\n"
-		  "generator chosen, VFG's model with Auto or VFG, the hiccup boxes only with it off, and nothing\n"
-		  "else on the page may move with it."
+		  "generator chosen, VFG's model with Auto or VFG or, with it off, the hiccups' interpolated frame\n"
+		  "(made), the hiccup boxes only with it off, and nothing else on the page may move with it."
 		: "The frame generation's list is live with Direct3D 11 and render ahead, its rate with a generator\n"
-		  "chosen, VFG's model with Auto or VFG, the hiccup boxes only with it off, and nothing else on the\n"
-		  "page moves with it.");
+		  "chosen, VFG's model with Auto or VFG or, with it off, the hiccups' interpolated frame (made), the\n"
+		  "hiccup boxes only with it off, and nothing else on the page moves with it.");
 	wrong += wrongFg;
 
-	// The motion vectors: what DLSS is given, with any DLSS step; what EchoFG's pictures stand
-	// on, where EchoFG may make them (the frame generation but NVIDIA VFG alone, or with it off
-	// the hiccups' made pictures), which MeasureMotion and CadenceTakePicture hand it; Optical
-	// Flow's resolution with either, and with NVIDIA VFG, which measures its own motion at it
-	// (CVfgGenerator); Edge Aegis with EchoFG's list where that asks for EchoStorm, the only vectors
-	// it is run on (CFrameMaker::MeasurePair); and nothing else on the page moves with them.
+	// The motion vectors: each DLSS step's list with that step -- DLSS SR's with DLSS SR, DLSS 5
+	// NR's with DLSS 5 NR, the DLAA's with the Picture cleaner or DLSS SR's own DLAA -- and what
+	// EchoFG's pictures stand on where EchoFG may make them (the frame generation but NVIDIA VFG
+	// alone, or with it off the hiccups' made pictures), which MeasureMotion and CadenceTakePicture
+	// hand it; Optical Flow's resolution with any of them, and with NVIDIA VFG, which measures its
+	// own motion at it (CVfgGenerator); Edge Aegis's half resolution with EchoFG's list on an entry
+	// that has Edge Aegis, Camera + raw or EchoStorm's (CFrameMaker::MeasurePair); and nothing else
+	// on the page moves with them.
 	printf("\nThe motion vectors\n\n");
-	printf("%-6s %-6s %-6s %-9s %-8s %-8s %-8s %-11s %-10s %-6s\n", "D3D11", "DLSS", "ahead", "frame gen", "hiccups", "DLSS's", "EchoFG's", "resolution",
-		"Edge Aegis", "others");
+	printf("%-6s %-7s %-6s %-9s %-8s %-6s %-6s %-6s %-8s %-11s %-8s %-6s\n", "D3D11", "DLSS", "ahead", "frame gen", "hiccups", "SR's", "NR's",
+		"DLAA's", "EchoFG's", "resolution", "EA half", "others");
 	int wrongMotion = 0;
 	for (const bool bD3D11 : { false, true }) {
-		for (const int dlss : { 0, 1, 2, 3 }) {   // none, DLSS 5 NR, DLSS SR, the DLAA after scaling
+		for (const int dlss : { 0, 1, 2, 3, 4 }) {   // none, DLSS 5 NR, DLSS SR, DLSS SR with its DLAA, the Picture cleaner
 			for (const bool bAhead : { false, true }) {
 				for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG }) {
 					for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 						Settings_t sets;
 						sets.bUseD3D11 = bD3D11;
 						sets.bDlssNR = dlss == 1;
-						sets.bDlssSR = dlss == 2;
-						sets.bDlaaAfterScaling = dlss == 3;
+						sets.bDlssSR = dlss == 2 || dlss == 3;
+						sets.bDlssSRDlaa = dlss == 3;
+						sets.bDlaaAfterScaling = dlss == 4;
 						sets.bDlssRenderAhead = bAhead;
 						sets.iFrameGen = fg;
 						sets.iCadenceSlips = slips;
 						const Greying g = GreyingFor(sets, true, true, false);
 						Settings_t plain = sets;
-						plain.iMotionDlss = MOTION_DLSS_Raw;
+						plain.iMotionSR = MOTION_VEC_Raw;
+						plain.iMotionNR = MOTION_VEC_Raw;
+						plain.iMotionDlaa = MOTION_VEC_Camera;
 						plain.iMotionMade = MOTION_MADE_EchoStorm;
 						plain.iDlssNRFlowDivider = 1;
+						plain.bMotionEdgeAegisHalf = false;
 						const Greying p = GreyingFor(plain, true, true, false);
 						const bool bOthersKept = g.bUpscalingList == p.bUpscalingList && g.bDownscalingList == p.bDownscalingList
 							&& g.bSuperRes == p.bSuperRes && g.bChromaList == p.bChromaList && g.bCleaning == p.bCleaning
 							&& g.bDlssSRBox == p.bDlssSRBox && g.bDlaaAfterBox == p.bDlaaAfterBox && g.bHdrCurveBox == p.bHdrCurveBox
 							&& g.bFrameGenList == p.bFrameGenList && g.bFrameGenTarget == p.bFrameGenTarget && g.bFrameGenVfg == p.bFrameGenVfg
-							&& g.bCadenceSlips == p.bCadenceSlips
-							&& g.bMotionDlss == p.bMotionDlss && g.bMotionMade == p.bMotionMade && g.bMotionResolution == p.bMotionResolution;
-						const bool bDlss = bD3D11 && dlss != 0;
+							&& g.bCadenceSlips == p.bCadenceSlips && g.bMotionSR == p.bMotionSR && g.bMotionNR == p.bMotionNR
+							&& g.bMotionDlaa == p.bMotionDlaa && g.bMotionMade == p.bMotionMade && g.bMotionResolution == p.bMotionResolution;
+						const bool bSR = bD3D11 && (dlss == 2 || dlss == 3);
+						const bool bNR = bD3D11 && dlss == 1;
+						const bool bDlaa = bD3D11 && (dlss == 3 || dlss == 4);
 						const bool bList = bD3D11 && bAhead;
 						const bool bMade = bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_EchoFG
 							|| (fg == FRAMEGEN_Off && slips == CADENCE_SLIPS_OnCutOrMade));
-						const bool bVfg = bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_Vfg);
-						// Edge Aegis: greyed with Auto, live with EchoStorm wherever EchoFG's list is.
+						const bool bVfg = bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_Vfg
+							|| (fg == FRAMEGEN_Off && slips == CADENCE_SLIPS_OnCutOrMade));
+						// Edge Aegis's half resolution: greyed with Auto and plain EchoStorm, live with the two
+						// entries that have Edge Aegis wherever EchoFG's list is.
 						Settings_t aegis = plain;
-						aegis.bMotionEdgeAegis = true;
+						aegis.iMotionMade = MOTION_MADE_EchoStormAegis;
 						const Greying a = GreyingFor(aegis, true, true, false);
-						const bool bWrong = g.bMotionDlss != bDlss || g.bMotionMade != bMade
-							|| g.bMotionResolution != (bDlss || bMade || bVfg) || g.bMotionEdgeAegis || p.bMotionEdgeAegis != bMade
-							|| p.bMotionEdgeAegisHalf || a.bMotionEdgeAegisHalf != bMade || !bOthersKept;
+						Settings_t merged = plain;
+						merged.iMotionMade = MOTION_MADE_Merged;
+						const Greying m = GreyingFor(merged, true, true, false);
+						const bool bWrong = g.bMotionSR != bSR || g.bMotionNR != bNR || g.bMotionDlaa != bDlaa || g.bMotionMade != bMade
+							|| g.bMotionResolution != (bSR || bNR || bDlaa || bMade || bVfg)
+							|| g.bMotionEdgeAegisHalf || p.bMotionEdgeAegisHalf || a.bMotionEdgeAegisHalf != bMade
+							|| m.bMotionEdgeAegisHalf != bMade || !bOthersKept;
 						wrongMotion += bWrong;
 						if (bWrong || (bD3D11 && bAhead)) {
-							printf("%-6s %-6s %-6s %-9s %-8s %-8s %-8s %-11s %-10s %-6s%s\n", bD3D11 ? "yes" : "no",
-								dlss == 0 ? "none" : dlss == 1 ? "NR" : dlss == 2 ? "SR" : "DLAA", bAhead ? "on" : "off",
+							printf("%-6s %-7s %-6s %-9s %-8s %-6s %-6s %-6s %-8s %-11s %-8s %-6s%s\n", bD3D11 ? "yes" : "no",
+								dlss == 0 ? "none" : dlss == 1 ? "NR" : dlss == 2 ? "SR" : dlss == 3 ? "SR+DLAA" : "cleaner",
+								bAhead ? "on" : "off",
 								fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : "EchoFG",
 								slips == CADENCE_SLIPS_OnCutOrMade ? "made" : "cut",
-								g.bMotionDlss ? "live" : "GREYED", g.bMotionMade ? "live" : "GREYED", g.bMotionResolution ? "live" : "GREYED",
-								p.bMotionEdgeAegis ? "live" : "GREYED", bOthersKept ? "kept" : "MOVED", bWrong ? "   <-- WRONG" : "");
+								g.bMotionSR ? "live" : "GREYED", g.bMotionNR ? "live" : "GREYED", g.bMotionDlaa ? "live" : "GREYED",
+								g.bMotionMade ? "live" : "GREYED", g.bMotionResolution ? "live" : "GREYED",
+								a.bMotionEdgeAegisHalf ? "live" : "GREYED", bOthersKept ? "kept" : "MOVED", bWrong ? "   <-- WRONG" : "");
 						}
 					}
 				}
@@ -2036,12 +2096,13 @@ static int ShowGreying()
 		}
 	}
 	printf("\n%s\n", wrongMotion
-		? "The vectors DLSS is given have to be live with a DLSS step, EchoFG's where EchoFG may make pictures,\n"
-		  "the resolution with either or VFG, Edge Aegis with EchoFG's on EchoStorm, and nothing else on the\n"
-		  "page may move with them."
-		: "The vectors DLSS is given are live with a DLSS step, EchoFG's where EchoFG may make pictures, the\n"
-		  "resolution with either or VFG, Edge Aegis with EchoFG's on EchoStorm (shown as it is then), and\n"
-		  "nothing else on the page moves with them (the rows with Direct3D 11 and render ahead shown).");
+		? "Each DLSS step's vectors have to be live with that step, the DLAA's with the Picture cleaner or DLSS\n"
+		  "SR's DLAA, EchoFG's where EchoFG may make pictures, the resolution with any of them or VFG, Edge\n"
+		  "Aegis's half resolution with an entry that has Edge Aegis, and nothing else on the page may move."
+		: "Each DLSS step's vectors are live with that step, the DLAA's with the Picture cleaner or DLSS SR's\n"
+		  "DLAA, EchoFG's where EchoFG may make pictures, the resolution with any of them or VFG, Edge Aegis's\n"
+		  "half resolution with an entry that has Edge Aegis (shown for EchoStorm, Edge Aegis), and nothing\n"
+		  "else on the page moves with them (the rows with Direct3D 11 and render ahead shown).");
 	wrong += wrongMotion;
 	printf("%d failure(s)\n", wrong);
 	return wrong ? 1 : 0;
@@ -2146,10 +2207,14 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 	// when the window is the size of the source or smaller, after the Downscaling
 	// method then, which are the cases the ordinary runs never produce -- they enlarge.
 	sets.bDlssSRDlaa = g_bDlaa;
-	// --dlaaafter, --dlaaafternr: DLSS's DLAA after the resizing, whoever resizes. Off
-	// without them, whatever the registry holds.
+	// --dlaaafter, --dlaaafternr: DLSS's DLAA Picture cleaner after the resizing, whoever
+	// resizes; --dlaabefore, before it. Off without them, whatever the registry holds.
 	sets.bDlaaAfterScaling = g_bDlaaAfter;
 	sets.bDlaaAfterNR = g_bDlaaAfterNR;
+	sets.iDlaaPlace = g_bDlaaBefore ? DLAA_PLACE_Before : DLAA_PLACE_After;
+	// And its own preset left to DLSS, as it ships: with the registry's, the time measured
+	// would be whatever preset the machine was last set to.
+	sets.iDlaaPreset = DLSSSR_PRESET_DEF;
 	// --hdrcurve N: the HDR curve, preset N at its full strength. Off without it, whatever the
 	// registry holds.
 	sets.bHdrCurve = g_filmHdrCurve > 0;
@@ -2279,15 +2344,20 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 		if (g_filmVfgQuality >= 0) {
 			sets.iFrameGenVfgQuality = g_filmVfgQuality;
 		}
-		if (g_filmMotionDlss >= 0) {
-			sets.iMotionDlss = g_filmMotionDlss;
+		if (g_filmMotionSR >= 0) {
+			sets.iMotionSR = g_filmMotionSR;
+		}
+		if (g_filmMotionNR >= 0) {
+			sets.iMotionNR = g_filmMotionNR;
+		}
+		if (g_filmMotionDlaa >= 0) {
+			sets.iMotionDlaa = g_filmMotionDlaa;
 		}
 		if (g_filmMotionMade >= 0) {
 			sets.iMotionMade = g_filmMotionMade;
 		}
-		if (g_filmEdgeAegis >= 0) {
-			sets.bMotionEdgeAegis = g_filmEdgeAegis != 0;
-			sets.bMotionEdgeAegisHalf = g_filmEdgeAegis == 2;
+		if (g_filmEdgeAegisHalf >= 0) {
+			sets.bMotionEdgeAegisHalf = g_filmEdgeAegisHalf != 0;
 		}
 		if (g_filmFlowDivider >= 0) {
 			sets.iDlssNRFlowDivider = g_filmFlowDivider;
@@ -2370,8 +2440,9 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 			printf("   framegen kept: %d, target %d\n", back.iFrameGen, back.iFrameGenTarget);
 		}
 		// The motion vectors.
-		if (g_filmMotionDlss >= 0 || g_filmMotionMade >= 0 || g_filmFlowDivider >= 0) {
-			printf("   motion kept  : DLSS %d, EchoFG %d, resolution %d\n", back.iMotionDlss, back.iMotionMade, back.iDlssNRFlowDivider);
+		if (g_filmMotionSR >= 0 || g_filmMotionNR >= 0 || g_filmMotionDlaa >= 0 || g_filmMotionMade >= 0 || g_filmFlowDivider >= 0) {
+			printf("   motion kept  : DLSS SR %d, DLSS 5 NR %d, DLAA %d, EchoFG %d, resolution %d\n", back.iMotionSR, back.iMotionNR,
+				back.iMotionDlaa, back.iMotionMade, back.iDlssNRFlowDivider);
 		}
 		// NVIDIA VFG's model, the last field of Settings_t now.
 		if (g_filmVfgQuality >= 0) {
@@ -2445,6 +2516,18 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 
 	// Sessions, features and Optical Flow settle first.
 	Pump(5000);
+	// A still of the film's start was once compared with another run's at --seek, two
+	// moments of the film. Where the film is once it plays is checked, and the seek made
+	// before Run made again if it is somewhere else.
+	if (g_filmFile && g_filmSeek > 0) {
+		const double at = PositionSeconds(pGraph);
+		if (at >= 0 && (at < g_filmSeek - 1 || at > g_filmSeek + 10)) {
+			const HRESULT hrSeek = SeekTo(pGraph, g_filmSeek);
+			Pump(3000);
+			result.seekNote = std::format("asked for {:.1f} s, at {:.1f} s 5 s after Run; seeked again (0x{:08X}), at {:.1f} s",
+				g_filmSeek, at, (unsigned)hrSeek, PositionSeconds(pGraph));
+		}
+	}
 	// The desktop as Windows composes it, which is the only place the video
 	// processor's own extensions can be seen at all.
 	CScreenWatch watch;
@@ -2820,11 +2903,34 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 	if (g_filmFile) {
 		// Two renderers can only be compared on the same picture, and playback never
 		// stops on the same frame twice. Paused and seeked again, the frame shown is
-		// the one at that position and nothing else.
+		// the one at that position and nothing else -- once the graph says it is paused
+		// again, which a renderer flushed while paused says only when the picture after the
+		// seek has reached it (the frame counter does not tell: it counts only while
+		// running), and the graph says it is there. A seek that did not take is tried
+		// again, and said; the still is not taken at all after three, rather than compared
+		// with another moment of the film.
 		pMC->Pause();
+		OAFilterState state = State_Stopped;
+		pMC->GetState(5000, &state);
 		Pump(500);
-		SeekTo(pGraph, g_filmSeek);
-		Pump(2500);
+		std::string tries;
+		bool bThere = false;
+		for (int attempt = 0; attempt < 3 && !bThere; attempt++) {
+			const HRESULT hrSeek = SeekTo(pGraph, g_filmSeek);
+			const HRESULT hrState = pMC->GetState(5000, &state);
+			Pump(2500);   // the DLSS passes settle on the paused picture, as before
+			const double at = PositionSeconds(pGraph);
+			bThere = SUCCEEDED(hrSeek) && hrState == S_OK && state == State_Paused
+				&& at >= 0 && std::abs(at - g_filmSeek) <= 0.5;
+			if (!bThere) {
+				tries += std::format("{}paused seek {}: 0x{:08X}, state 0x{:08X}, at {:.2f} s", tries.empty() ? "" : "; ",
+					attempt + 1, (unsigned)hrSeek, (unsigned)hrState, at);
+			}
+		}
+		if (!tries.empty()) {
+			result.seekNote += (result.seekNote.empty() ? "" : "; ") + tries + (bThere ? ", then there" : "");
+		}
+		result.bSeekFailed = !bThere;
 	}
 	// --hdrcurve: its step in the statistics, then the same paused picture off the desktop,
 	// statistics off, with the curve and without it. The shadows are the pixels under 10 nits
@@ -2996,7 +3102,7 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 			after == screenBeforeGrab ? L"the snapshot left the picture as it was" : L"FAIL: the picture changed after a snapshot");
 		result.bSnapshotChanged = after != screenBeforeGrab;
 	}
-	if ((g_bAfterNR || g_bVPTurns) && watch.Ready()) {
+	if ((g_bAfterNR || g_bVPTurns) && watch.Ready() && !result.bSeekFailed) {
 		// The same still under every run, as the desktop shows it. The filter's own
 		// snapshot is drawn without the DLSS passes, so it would compare the runs on a
 		// picture none of them put on the screen.
@@ -3907,12 +4013,16 @@ int wmain(int argc, wchar_t* argv[])
 			g_filmFrameGenTarget = std::clamp(_wtoi(argv[i + 1]), 0, FRAMEGEN_TARGET_MAX);
 		} else if (!wcscmp(argv[i], L"--vfgquality") && i + 1 < argc) {
 			g_filmVfgQuality = std::clamp(_wtoi(argv[i + 1]), 0, FRAMEGEN_VFG_COUNT - 1);
-		} else if (!wcscmp(argv[i], L"--motiondlss") && i + 1 < argc) {
-			g_filmMotionDlss = std::clamp(_wtoi(argv[i + 1]), 0, MOTION_DLSS_COUNT - 1);
+		} else if (!wcscmp(argv[i], L"--motionsr") && i + 1 < argc) {
+			g_filmMotionSR = std::clamp(_wtoi(argv[i + 1]), 0, MOTION_VEC_COUNT - 1);
+		} else if (!wcscmp(argv[i], L"--motionnr") && i + 1 < argc) {
+			g_filmMotionNR = std::clamp(_wtoi(argv[i + 1]), 0, MOTION_VEC_COUNT - 1);
+		} else if (!wcscmp(argv[i], L"--motiondlaa") && i + 1 < argc) {
+			g_filmMotionDlaa = std::clamp(_wtoi(argv[i + 1]), 0, MOTION_VEC_COUNT - 1);
 		} else if (!wcscmp(argv[i], L"--motionmade") && i + 1 < argc) {
 			g_filmMotionMade = std::clamp(_wtoi(argv[i + 1]), 0, MOTION_MADE_COUNT - 1);
-		} else if (!wcscmp(argv[i], L"--edgeaegis") && i + 1 < argc) {
-			g_filmEdgeAegis = std::clamp(_wtoi(argv[i + 1]), 0, 2);
+		} else if (!wcscmp(argv[i], L"--edgeaegishalf") && i + 1 < argc) {
+			g_filmEdgeAegisHalf = std::clamp(_wtoi(argv[i + 1]), 0, 1);
 		} else if (!wcscmp(argv[i], L"--flowdivider") && i + 1 < argc) {
 			g_filmFlowDivider = std::clamp(_wtoi(argv[i + 1]), 0, DLSSNR_FLOW_LAST);
 		} else if (!wcscmp(argv[i], L"--nrstab") && i + 1 < argc) {
@@ -3997,6 +4107,9 @@ int wmain(int argc, wchar_t* argv[])
 		} else if (!wcscmp(argv[i], L"--dlaaafternr")) {
 			g_bDlaaAfter = true;
 			g_bDlaaAfterNR = true;
+		} else if (!wcscmp(argv[i], L"--dlaabefore")) {
+			g_bDlaaAfter = true;
+			g_bDlaaBefore = true;
 		} else if (!wcscmp(argv[i], L"--themed")) {
 			g_bThemedHost = true;
 		} else if (!wcscmp(argv[i], L"--apply")) {
@@ -4301,7 +4414,8 @@ int wmain(int argc, wchar_t* argv[])
 	std::map<int, std::wstring> cleanLines;     // and what the statistics said of the cleaning
 	// --dlaaafter, whatever the mode: its own step after the resizing where DLSS SR is off,
 	// none where it is on (it gives way), and with DLSS 5 NR after the upscaling, before the
-	// network or, with --dlaaafternr, after it.
+	// network or, with --dlaaafternr, after it. --dlaabefore: the same before the resizing, and
+	// against DLSS 5 NR before it.
 	const auto CheckDlaaAfter = [&](const Result& r, const Config& config) {
 		if (!g_bDlaaAfter) {
 			return;
@@ -4316,11 +4430,37 @@ int wmain(int argc, wchar_t* argv[])
 			printf("   FAIL: a DLAA step after the resizing with DLSS SR on, which it is to give way to\n");
 			failures++;
 		} else if (!config.bSR && !bRuns) {
-			printf("   FAIL: DLAA after scaling asked for and not running\n");
+			printf("   FAIL: the DLAA Picture cleaner asked for and not running\n");
+			failures++;
+		}
+		// The vectors each step takes, as the Motion step says it. With the lists on Auto
+		// (--motionnr 0, --motiondlaa 0): the camera model's for DLSS 5 NR's network, and the
+		// cleaner's own strict ones beside them, drawn a second time with the proof.
+		const std::wstring motion = StepLine(r.statsAll, L"Motion");
+		if (!motion.empty()) {
+			wprintf(L"   Motion       : %s\n", motion.c_str());
+		}
+		if (bRuns && g_filmMotionDlaa == MOTION_VEC_Auto
+				&& motion.find(L"camera, strict, for the DLAA cleaner") == std::wstring::npos) {
+			printf("   FAIL: the cleaner on Auto and not given the strict vectors\n");
+			failures++;
+		}
+		if (bRuns && config.bNR && g_filmMotionNR == MOTION_VEC_Auto
+				&& motion.find(L"camera for DLSS 5 NR") == std::wstring::npos) {
+			printf("   FAIL: DLSS 5 NR on Auto and not given the camera model's vectors\n");
 			failures++;
 		}
 		const int dlaaAt = StepNumber(r.statsAll, L"DLAA"), nrAt = StepNumber(r.statsAll, L"DLSS 5 NR");
-		if (bRuns && config.bNR && g_bNRAfter && nrAt > 0) {
+		const int scaleAt = StepNumber(r.statsAll, L"Scaling");
+		if (bRuns && scaleAt > 0) {
+			wprintf(L"   Scaling      : step %d, %s\n", scaleAt, StepLine(r.statsAll, L"Scaling").c_str());
+			if ((dlaaAt < scaleAt) != g_bDlaaBefore) {
+				printf("   FAIL: the DLAA %s the Scaling step, where it was asked to come %s it\n",
+					dlaaAt < scaleAt ? "before" : "after", g_bDlaaBefore ? "before" : "after");
+				failures++;
+			}
+		}
+		if (bRuns && config.bNR && g_bNRAfter != g_bDlaaBefore && nrAt > 0) {
 			printf("   order        : DLAA step %d, DLSS 5 NR step %d\n", dlaaAt, nrAt);
 			if ((dlaaAt > nrAt) != g_bDlaaAfterNR) {
 				printf("   FAIL: the DLAA %s DLSS 5 NR, where it was asked to come %s it\n",
@@ -4360,6 +4500,21 @@ int wmain(int argc, wchar_t* argv[])
 			continue;
 		}
 		CheckDlaaAfter(r, config);
+		// --cadence: who made the hiccups' interpolated frames, VFG and its model or EchoFG, as the
+		// Cadence step says it at the end, and the hiccups counted.
+		if (g_filmCadence >= 0) {
+			for (const wchar_t* who : { L"VFG", L"EchoFG" }) {
+				double ms = -1;
+				const std::wstring line = StepLine(r.statsAll, who, &ms);
+				if (!line.empty()) {
+					wprintf(L"   Cadence %-6s: %s%s\n", who, line.c_str(), ms >= 0 ? std::format(L", {:.1f} ms", ms).c_str() : L"");
+				}
+			}
+			const std::wstring hiccups = StatsLine(r.statsAll, L"Hiccups       : ");
+			if (!hiccups.empty()) {
+				wprintf(L"   Hiccups      : %s\n", hiccups.c_str());
+			}
+		}
 		if (g_bSharpenCal) {
 			if (r.picture.empty()) {
 				printf("   FAILED: no displayed picture\n");
@@ -4411,8 +4566,12 @@ int wmain(int argc, wchar_t* argv[])
 			printf("   the processor: %s\n", !(r.vpUse & (VPUSE_Converting | VPUSE_Resizing)) ? "not in the chain"
 				: (r.vpUse & VPUSE_Resizing) ? "converts and resizes" : "converts");
 			wprintf(L"   on its way out: %s\n", r.hdrLine.empty() ? L"SDR" : r.hdrLine.c_str());
+			if (!r.seekNote.empty()) {
+				printf("   seek         : %s\n", r.seekNote.c_str());
+			}
 			if (r.stillCrop.empty()) {
-				printf("   FAIL: no still read off the desktop\n\n");
+				printf(r.bSeekFailed ? "   FAIL: no still, the film not at --seek\n\n"
+					: "   FAIL: no still read off the desktop\n\n");
 				failures++;
 				continue;
 			}
@@ -4476,8 +4635,12 @@ int wmain(int argc, wchar_t* argv[])
 					: "was asked for and the processor's second turn does not have it");
 				failures++;
 			}
+			if (!r.seekNote.empty()) {
+				printf("   seek         : %s\n", r.seekNote.c_str());
+			}
 			if (r.stillCrop.empty()) {
-				printf("   FAIL: no still read off the desktop\n");
+				printf(r.bSeekFailed ? "   FAIL: no still, the film not at --seek\n"
+					: "   FAIL: no still read off the desktop\n");
 				failures++;
 			} else {
 				SaveBmp(exeDir + L"\\afternr_" + std::to_wstring(c) + L".bmp", r.stillCrop, r.stillW, r.stillH);
