@@ -1,6 +1,6 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.12 (test build)
+## Version 1.0.12
 
 Integrates the official MPCVR-Plus 3.4 release (`c3d5a7cd0a75a58511926a65250442323002e601`).
 Includes the experimental DLAA Picture Cleaner, updated motion-vector choices,
