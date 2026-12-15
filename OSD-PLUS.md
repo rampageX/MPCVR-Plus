@@ -1,15 +1,13 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.13 (test build)
+## Version 1.0.13 (MPCVR-Plus 3.5)
 
 Integrates the official MPCVR-Plus 3.5 release (`2c046bc5eb7d9307c1c292f3e3e3fa58c9d6ce28`), build 2930.
-Includes optional RIFE 4.26 with DirectML / TensorRT for RTX support, EchoFG
-pair-pass reuse and upstream documentation improvements.
-The RIFE runtime is a separate upstream download; it is not bundled with the
-OSD filter. TensorRT for RTX is separately installed subject to its license.
-See https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.5.
-Retains the independent OSD-Plus version label, hidden sync graph, audio telemetry,
-dark dialogs and low-frequency CPU/GPU sampling.
+Includes EchoFG pair-pass reuse, optional RIFE 4.26 with DirectML / TensorRT for RTX,
+and upstream renderer and settings improvements. RIFE is optional and is not required
+for the standard EchoFG playback path; its runtime is not bundled.
+The OSD identifies this combination as `OSD-Plus 1.0.13 (3.5)`.
+Retains the hidden sync graph, audio telemetry, dark dialogs and low-frequency CPU/GPU sampling.
 
 ## Branches and upstream updates
 

@@ -1,29 +1,23 @@
-# MPCVR-Plus OSD v1.0.12
+# MPCVR-Plus OSD v1.0.13 (3.5)
 
 ## Upstream updates
 
-Merged [MPCVR-Plus 3.4](https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.4), build 2918, retaining the full upstream history.
+Merged the official [MPCVR-Plus 3.5 release](https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.5), build 2930, preserving upstream history.
 
-- Experimental DLAA Picture Cleaner with independent preset and before/after scaling placement.
-- Improved camera-motion estimation and motion-vector selection for DLSS and EchoFG, including optional Camera + Raw / Edge Aegis refinement for heavily grained material.
-- Improved NVIDIA VFG cadence-hiccup interpolation and model selection.
-- Fixed deblocking and debanding eligibility when RTX Video Super Resolution cannot process the source.
-- Added three shipped quality presets, improved settings-page tooltips and corrected control availability.
+- Integrates upstream EchoFG pair-pass intermediate reuse.
+- Includes optional RIFE 4.26 playback integration; its runtime is separate and is not required for the standard EchoFG path.
+- Includes upstream renderer, cadence and settings updates.
 
 ## OSD Plus
 
-- Retains the independent OSD-Plus 1.0.12 version label, color-coded OSD, audio metadata, and low-frequency CPU/GPU sampling.
+- OSD version identifies both revisions: **OSD-Plus 1.0.13 (3.5)**.
+- Retains color-coded OSD, audio metadata and low-frequency CPU/GPU sampling.
 - Keeps the synchronization graph hidden while preserving textual timing statistics.
 - Retains MPC-BE dark-dialog integration.
 
-## Acceptance and build provenance
+## Build provenance
 
-- User acceptance passed for the 1.0.12 test package.
-- Accepted source: `370c86ad8b53a3d19ab405c0451ca96102b37f5c`.
-- Upstream 3.4 integration baseline: `c3d5a7cd0a75a58511926a65250442323002e601`.
-- [Win32 and x64 CI build](https://github.com/rampageX/MPCVR-Plus/actions/runs/48051208066) completed successfully.
-- The release reuses the accepted binaries without recompilation. Only release metadata and documentation are updated.
-- NVIDIA VFG requires its separately installed runtime; it is not bundled. DLAA is experimental and requires a supported RTX adapter and the 64-bit filter.
+The Win32 and x64 filters are built by the OSD Plus Windows CI from the source commit recorded in `OSD-RELEASE.json`. The release workflow downloads that exact successful build artifact, validates both PE architectures, records binary SHA256 values and verifies the final ZIP. No manual playback test was requested for this release.
 
 ## Downloads
 
