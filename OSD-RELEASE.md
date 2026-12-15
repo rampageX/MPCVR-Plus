@@ -17,7 +17,9 @@ Merged the official [MPCVR-Plus 3.5 release](https://github.com/HumbleUser33/MPC
 
 ## Build provenance
 
-The Win32 and x64 filters are built by the OSD Plus Windows CI from the source commit recorded in `OSD-RELEASE.json`. The release workflow downloads that exact successful build artifact, validates both PE architectures, records binary SHA256 values and verifies the final ZIP. No manual playback test was requested for this release.
+- Accepted source: `ad648ad2927dbb4c3d0d8e9bce36cd2ba73e9bcc`.
+- [Win32 and x64 OSD build](https://github.com/rampageX/MPCVR-Plus/actions/runs/49541907554) completed successfully.
+- The release workflow downloads that exact CI artifact, validates both PE architectures, records binary SHA256 values and verifies the final ZIP.
 
 ## Downloads
 
