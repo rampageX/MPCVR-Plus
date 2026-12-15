@@ -232,8 +232,11 @@ vectors are given back.
 | Generator | 1080p | GPU | 4K | GPU | Zero vectors (1080p) | Across a cut |
 |---|---|---|---|---|---|---|
 | NVIDIA VFG, high | 38.93 | 31.6 ms | | | (its own motion) | |
-| **NVIDIA VFG, medium** | **38.85** | 4.4 ms | **39.14** | 5.6 ms | (its own motion) | 16.1 |
+| **NVIDIA VFG, medium** | **38.85** | 4.4 ms | 39.14 | 5.6 ms | (its own motion) | 16.1 |
 | NVIDIA VFG, low | 38.44 | 1.1 ms | | | (its own motion) | |
+| RIFE 4.26 (DirectML, fp32) | 38.86 | 64.1 ms | 19.33 | (out) | (its own motion) | 17.3 |
+| RIFE 4.25 (DirectML, fp32) | 38.84 | 64.9 ms | | | (its own motion) | 15.9 |
+| RIFE 4.26, the filter's (DirectML, fp16, flow) | 38.84 | 46.7 ms | **39.21** | 48.3 ms | (its own motion) | 17.3 |
 | DLSS FG (NGX, 310.9.16) | 38.44 | 2.7 ms | 38.73 | 6.1 ms | **38.36** | 15.4 |
 | ANR FG V.B20 | 38.39 | (Vulkan) | 38.73 | (Vulkan) | 33.50 | 15.4 |
 | EchoFG (the filter's) | 38.33 | **0.9 ms** | 38.60 | 3.7 ms | 33.27 | 16.7 |
@@ -273,6 +276,8 @@ code change the number in one process, both ways, and finds its own again to the
 | Generator | at 1/4 | at 2/4 | at 3/4 |
 |---|---|---|---|
 | **NVIDIA VFG, medium** | **35.50** | **34.29** | **35.80** |
+| RIFE 4.26 | 35.37 | 34.18 | 35.66 |
+| RIFE 4.25 | 35.38 | 34.16 | 35.56 |
 | ANR FG | 34.91 | 33.46 | 34.83 |
 | EchoFG | 34.83 | 33.56 | 35.04 |
 | plain blend | 31.20 | 29.55 | 31.13 |
@@ -402,12 +407,535 @@ DLSS 5 NR follows (they cannot be given made pictures), the generator works at t
 motion measured before the enlargement and scaled up: the last column, which loses nothing
 (0.01 to 0.03 dB). **One motion, measured before the enlargement, serves both places.**
 
+### OccFG: the occlusions taken from one frame (`--tfggen --fggens occ`, 8 December 2026)
+
+**What OccFG is.** It is EchoFG's analysis as it is, with a drawing pass of its own
+(`Source/FrameGen/occ/OccSynth11.cpp`, `Shaders/d3d11/cs_occ_synth.hlsl`), written from the
+Enhanced FG of ConsoleEnhancer (IanRog29/ConsoleEnhancer, GPL-3.0). Its idea is to take a point
+one picture does not show from the picture that does: what is uncovered from the picture now, what
+is covered from the picture before. EchoFG blends the two along the vector instead, and leans to
+the plain mix where the motion is doubtful.
+
+**The rule.** For each vector, OccFG weighs two costs:
+
+- seen from both pictures: the two samples' disagreement, plus `κ` times how far each picture's own
+  motion at its sample is from the vector;
+- seen from one picture: a price `τ`, plus `κ` times that distance for the picture whose motion
+  agrees better.
+
+The cheaper cost wins. A sample outside its picture is taken from the other one. The motion the
+other way round is the source's own (Optical Flow's raw field measured backwards, EchoStorm's on
+the pair backwards, the stage's `RawBack`), or else what EchoFG's splats onto the picture before
+say.
+
+**The checks.** The checks pass on every run:
+
+- with no flag, OccFG is EchoFG's picture to the byte;
+- a picture made from the pair's kept passes is the same to the bit as one made from nothing.
+
+**The rules, 1080p x2, Optical Flow raw.** OccFG's rows read as follows:
+
+- `f` is the flags: 1 is a sample outside taken from the other picture, 2 the rule, 4 the field
+  measured the other way round, 16 more candidates, 32 the other picture than the rule takes (a
+  check);
+- `τ` and `κ` are in EchoFG's units: the sum of the three channels' differences, 0 to 765;
+- the cap is the most of one picture taken where both have the point;
+- the occlusions column covers the pixels where Optical Flow's two fields disagree by 2 px or more,
+  widened 4 px. That is 19 % of the pictures, all the pairs' together.
+
+| | Whole | Edges | Inside | Occlusions | GPU |
+|---|---|---|---|---|---|
+| EchoFG | 38.33 | 38.91 | 38.52 | 31.91 | 0.84 ms |
+| OccFG f0 (EchoFG's picture) | 38.33 | 38.91 | 38.52 | 31.91 | 0.87 ms |
+| OccFG f1: outside only | 38.33 | 38.93 | 38.52 | 31.85 | 0.89 ms |
+| OccFG f7, τ 60, κ 2: the picture whole | 37.45 | 38.24 | 37.63 | 30.44 | 1.00 ms |
+| OccFG f7, τ 200, κ 2 | 38.07 | 38.72 | 38.26 | 31.32 | 1.01 ms |
+| OccFG f7, τ 400, κ 2 | 38.33 | 38.92 | 38.52 | 31.83 | 1.01 ms |
+| OccFG f7, τ 200, κ 2, a quarter at most | 38.32 | 38.92 | 38.50 | 31.83 | 1.00 ms |
+| OccFG f3, τ 60, κ 8: the field from the splats | 37.30 | 38.04 | 37.52 | 29.97 | 1.04 ms |
+| OccFG f23, τ 60, κ 8: more candidates | 37.64 | 38.38 | 37.83 | 30.67 | 1.20 ms |
+| OccFG f39, τ 60, κ 2: the other picture (check) | 37.16 | 37.58 | 37.52 | 29.81 | 1.00 ms |
+| NVIDIA VFG, medium | **38.85** | **39.66** | **38.91** | **32.64** | 4.47 ms |
+
+**Each source, with and without Edge Aegis.** The whole picture at 1080p x2, unless the row says
+otherwise:
+
+| Source | EchoFG | OccFG τ 200, a quarter | OccFG τ 60, whole |
+|---|---|---|---|
+| Optical Flow raw | 38.33 | 38.32 | 37.45 |
+| EchoStorm | 38.18 | 38.21 | 38.02 |
+| EchoStorm, Edge Aegis | 38.12 | 38.14 | 37.54 |
+| Camera + raw, Edge Aegis | 38.15 | 38.17 | 37.28 |
+| Optical Flow raw, heavy film grain | 34.57 | 34.50 | 33.96 |
+| EchoStorm, Edge Aegis, heavy film grain | 34.37 | 34.37 | 33.94 |
+| Camera + raw, Edge Aegis, heavy film grain | 34.57 | 34.56 | 34.07 |
+| Optical Flow raw, HDR (10-bit codes) | 41.33 | 41.34 | 40.62 |
+| Optical Flow raw, 4K, cells of 4 | 38.63 | 38.62 | 37.72 |
+| Camera + raw, Edge Aegis at half, 4K, cells of 4 | 38.41 | 38.42 | 37.47 |
+| Optical Flow raw, x4, at 2/4 | 33.77 | 33.76 | 33.06 |
+| Camera + raw, Edge Aegis, x4, at 2/4 | 33.61 | 33.60 | 32.82 |
+
+What these numbers say:
+
+- **On film, the rule does not know which picture to take.** Inside the picture, taking the other
+  picture than the one it chooses loses only 0.11 dB (37.52 against 37.63). Where something covers
+  or uncovers, neither Optical Flow's two fields nor EchoStorm's know any better what moves.
+  - A picture taken whole is worth more than the blend only if it is the right one three times in
+    four. Taking it whole loses 0.2 to 0.9 dB, and up to 1.8 at the first quarter of x4.
+  - Leaning a quarter toward it comes back to EchoFG within 0.03 dB either way, on every source,
+    HDR, 4K and x4. Under heavy grain with Optical Flow raw, it is 0.07 below.
+- **Edge Aegis changes nothing to that.** With its two entries, OccFG is EchoFG within 0.02 dB,
+  and the picture taken whole loses as much.
+- **The rule for a sample outside the picture is worth 0.02 dB along the edges.** What EchoFG
+  loses along them to VFG (0.75 dB) is not samples outside, and what it loses where the fields
+  disagree (0.73 dB) is not the side taken either.
+- **Only across a cut is a picture taken whole better** (EchoStorm, Edge Aegis: 17.83, 18.05 with a
+  quarter, 19.81 whole). There is one such pair, and the filter has its scene-cut box for them.
+- **The rule costs 0.16 ms a picture at 1080p and 0.6 ms at 4K** (3.11 ms against 2.52).
+
+OccFG stayed on the bench at first. It was then in the filter's list for a while (*Pictures made
+by*, `OccFG`, builds that never went out), to be judged by eye, and left it when the eye found it
+poor; it is the bench's alone again. It had the rule as the Enhanced FG has it: τ 60, the picture
+taken whole, κ 2 against the field measured the other way and κ 8 against the splats' where the
+source has none.
+
+**What the kept passes are worth** (OccFG f0, EchoFG's picture, x4). The passes that depend on the
+pair alone are made once for its three pictures. That gives **0.68 ms a picture where EchoFG takes
+0.84**. By these two numbers and the 0.87 of x2, a picture after the first of its pair costs about
+0.59 ms instead of 0.87. EchoFG keeps them since: the next section.
+
+### OccFG and the pictures either side of the pair (`--fgoccmodes 71,327,391,455`, 8 December 2026)
+
+**The question.** Judged by eye in the player, OccFG's worst fault is behind a subject that moves
+sideways: the background it uncovers comes out wrong. Could the picture after the pair tell what
+was hidden in the picture before?
+
+**What the bench says it is.** OccFG already takes an uncovered point from the picture now. What
+goes wrong is where in that picture it takes it from:
+
+- An uncovered point is in the picture now and not in the picture before, so the pair has no
+  motion for it.
+- The field there is what its neighbours lent it, mostly the subject's own.
+- So the background comes from the wrong place, and the two fields of the pair cannot tell the
+  two vectors apart.
+
+The picture after the pair shows the point again. Its motion to that picture, the other way round,
+is the point's own, as long as the point goes on as it went. The picture before the pair does the
+same for what the subject covers.
+
+**The flags.** Three flags of `cs_occ_synth.hlsl` try it:
+
+- **64, kNext**: a point of the picture now that its own field does not bring back from the picture
+  before is confirmed against its motion to the picture after. That motion is also two more
+  candidates.
+- **128, kPrev**: the same for the picture before, with its motion since the picture before it.
+- **256, kSideCheck**: only where the picture either side shows the point too. That picture's own
+  field, measured the other way round, has to bring the point back, inside the frame.
+
+On the bench the four fields are Optical Flow's, measured from nothing on the film's pictures
+either side of the pair, where no cut lies between. The occlusions column is now split:
+
+- **uncovered**: the points of the picture now that the fields do not bring back;
+- **covered**: those of the picture before.
+
+The whole picture and the uncovered column, 1080p x2, OccFG at τ 60, κ 2, the picture taken whole:
+
+| Source | EchoFG | OccFG f7 (the filter's) | f71: after | f327: after, checked | f391: before, checked | f455: both, checked |
+|---|---|---|---|---|---|---|
+| EchoStorm, Edge Aegis | **38.12** / **31.34** | 37.54 / 30.07 | 37.59 / 30.35 | 37.61 / 30.23 | 37.63 / 30.17 | 37.69 / 30.35 |
+| Optical Flow raw | **38.33** / **31.89** | 37.45 / 30.35 | 37.36 / 30.07 | 37.45 / 30.31 | 37.58 / 30.49 | 37.54 / 30.39 |
+| Camera + raw, Edge Aegis | **38.15** / **31.52** | 37.28 / 29.79 | 37.36 / 29.98 | 37.38 / 29.98 | 37.37 / 29.91 | 37.44 / 30.07 |
+
+At x4, Optical Flow raw, at 1/4, 2/4 and 3/4:
+
+- EchoFG: 35.06, 33.77, 35.36;
+- OccFG f7: 33.24, 33.06, 34.97;
+- f455: 33.62, 33.09, 34.73.
+
+κ 8 is below κ 2 in every row. OccFG's f7 rows, and EchoFG's, are the same to the last digit as
+before the flags.
+
+What these numbers say:
+
+- **The pictures either side are worth 0.1 to 0.2 dB to OccFG** (f455 against f7), and 0.4 at the
+  first quarter of x4. They do not bring it to EchoFG: it stays 0.4 to 0.8 dB below.
+- **The uncovered column is not the subjects' edges alone.** It is 19 % of the pictures, and up to
+  59 % on some pairs: most of it is where the motion is unsure, under grain and blur.
+- **Pair by pair, the two pictures help more often than they hurt.** In the uncovered column, f455
+  is better than f7 on 60 pairs and worse on 27.
+  - The best pair is a head moving sideways: 26.03 → 28.39 dB, where EchoFG has 27.80. Seen on the
+    pictures, the bright band along the head's trailing edge is gone.
+  - On a walker in front of a railing, the band behind the legs is thinner than OccFG's, about
+    EchoFG's.
+- **Unchecked, the picture after can be badly wrong** (pair 69, a head at the frame's edge: 25.68
+  against 31.72). There the point leaves the frame, or something comes in front of it, in the
+  picture after. The check brings that pair to 30.36, still below f7.
+- **What still shows in OccFG is its own way of drawing**, with or without the two pictures. It
+  takes a point whole from one picture, cell by cell, where EchoFG blends: blocks along the hair
+  of a moving head, where EchoFG is soft.
+- **It costs 0.25 ms a picture at 1080p** (1.55 against 1.30 ms, the four fields given).
+
+**What the filter would need.** In the filter, the pictures between two pictures are made and
+presented as soon as the second is drawn (`FgPresentFrames`). The picture after is not there yet.
+The previous pair's fields cost nothing to keep, so kPrev alone needs no change of the schedule;
+but kPrev is the covered side, not the uncovered one the eye found. kNext needs the presentation
+one film picture further behind the drawing:
+
+- each sample taken a film picture earlier (`CadenceUpdateAhead`), and three pictures kept;
+- the interval before the picture drawn presented, with the pair after it measured;
+- the start, a seek, pause and frame step, the end of the film, cuts and the hiccups all reworked
+  around that.
+
+Nothing of it is built. The flags stay off in the filter (`OccRule`, flags 7).
+
+### OccFG and a layer of background over the trail (`--fgoccmodes 775,1543,2567,8199,8647`, 8 December 2026)
+
+**The question.** Instead of a motion, could the background a subject hides be taken whole, as a
+layer, and laid softly over the band OccFG gets wrong, patch by patch?
+
+**What others do.** There are two families of answers:
+
+- **Television sets.** Motion-compensated interpolation there calls it halo reduction:
+  - each point of the picture between is classed as covered or uncovered and given the
+    background's vector;
+  - it is then taken from the one frame that shows it: what is uncovered from the frame after,
+    what is covered from the frame before (US 8,289,444, US 8,259,225, US 8,373,796,
+    EP 2 224 738);
+  - one of them also measures the motion forward to the frame after the pair, to have a motion
+    for what is uncovered (US 9,148,622). That frame costs a frame of delay.
+- **Learned interpolation** (Super SloMo, DAIN, FILM, and those the AceVFI survey of 2025
+  reviews). It predicts occlusion masks, and a synthesis or inpainting network fills what neither
+  warped frame gives. For view synthesis, infilling vectors copy a disoccluded point from the
+  background nearby (Kanchana et al., WACV 2022).
+
+Neither takes new pixels from a third frame. At the time between two frames, any point that shows
+is shown by one of the two, as long as the motion between them is straight. The third frame is used
+for its motion only.
+
+**The flags.**
+
+- **512, kLayer**: the layer, laid softly over the picture where two things hold:
+  - no candidate is seen with its own motion in either frame (`OccSeenBy`);
+  - the frame now's sample, along the background's motion, is a point its own field does not
+    bring back from the frame before.
+
+  The background's motion is the picture after's (kLayer alone, with kNext's field), or:
+  - **1024, kLayerCam**: the camera's. On the bench, the pair's median vector everywhere;
+  - **2048, kLayerFar**: that of the background beyond the trail in the frame now, found by
+    walking away from the subject along its vector.
+- **4096, kShow**: a look, not a rule. It shows the decisions as colours: red the frame now alone,
+  green the frame before alone, blue the layer. Its numbers mean nothing.
+- **8192, kSure**: one frame alone only where the picture either side says the point is hidden in
+  the other frame:
+  - the frame now alone where the pair's field does not bring the point back from the frame
+    before, and the picture after's field does;
+  - the frame before alone the same way, with the picture before;
+  - everywhere else, the blend. Without kNext and kPrev, never one frame alone.
+
+With `--fgsave N --fgsavefields`, the bench also writes the pair, the picture after and the four
+fields as raw floats, to follow a row of pixels through a fault.
+
+**The layer, 1080p x2.** Each cell gives the whole picture / the uncovered column:
+
+| Source | EchoFG | OccFG f7 | f455 | f775: the layer, the picture after's motion | f1543: the camera's | f2567: beyond the trail | f967: f455 and the layer |
+|---|---|---|---|---|---|---|---|
+| EchoStorm, Edge Aegis | **38.12** / **31.34** | 37.54 / 30.07 | 37.69 / 30.35 | 37.20 / 29.51 | 36.27 / 28.08 | 37.06 / 29.36 | 37.28 / 29.66 |
+| Optical Flow raw | **38.33** / **31.89** | 37.45 / 30.35 | 37.54 / 30.39 | 37.27 / 29.78 | 36.39 / 27.96 | 37.26 / 30.04 | 37.35 / 29.83 |
+| Camera + raw, Edge Aegis | **38.15** / **31.52** | 37.28 / 29.79 | 37.44 / 30.07 | 37.12 / 29.37 | 36.25 / 27.67 | 37.15 / 29.66 | 37.23 / 29.55 |
+
+At x4, Optical Flow raw, at 1/4, 2/4 and 3/4:
+
+- f775: 32.85, 32.84, 34.82;
+- f1543: 31.49, 31.93, 34.15;
+- f2567: 32.94, 32.90, 34.87;
+- f7, for comparison: 33.24, 33.06, 34.97.
+
+Every layer loses, in every row:
+
+- Pair by pair in the uncovered column, f775 is better than f7 on 20 pairs, worse on 59 and the
+  same on 16.
+- The layer costs 0.1 to 0.4 ms a picture at 1080p. On EchoStorm with Edge Aegis: f7 1.30 ms,
+  f775 1.42, f1543 1.43, f2567 1.67.
+
+**What a row of pixels says.** Followed with `--fgsavefields` on the walker in front of a railing
+(pair 13). The fault there is not behind the walker but along the front edge of the walker's
+trousers, which are dark and flat:
+
+- **The fields are wrong on the trousers.**
+  - The pair's field in the frame now says they do not move: 0 px, and its round trip misses by 22
+    to 35 px.
+  - The field the other way round gives the trousers' edge motion, about 20 px, to the textured
+    bushes beside them in the frame before.
+  - The picture after's field misses the trousers as well: (0, 7) px, from a camera whose motion
+    changes from one pair to the next.
+- **OccFG's rule then commits to the frame now.** Its field agrees with a vector of 0, so the
+  trousers are cheap from that frame alone. OccFG draws them where they are in that frame: 9 px too
+  far, a solid band with ragged edges. EchoFG blends there instead: a half-transparent ghost.
+- **The layer misses that band.** Its test rests on the same fields. It fires instead on the coat
+  beside, the arm and the background (the kShow picture), and puts dark dots on the skin of the arm.
+
+The background was there all along: what the band should show, at the time between, is in the frame
+before. What is missing is where the subject is at that time, and the fields do not know it on a
+flat subject.
+
+**Taking one frame only where a picture either side says so, 1080p x2.** Whole / uncovered:
+
+| Source | EchoFG | f7 | f455 | f471: f455, more candidates | f8199: never one frame | f8647: f455, sure | f8663: f471, sure |
+|---|---|---|---|---|---|---|---|
+| EchoStorm, Edge Aegis | **38.12** / **31.34** | 37.54 / 30.07 | 37.69 / 30.35 | 37.86 / 30.69 | 37.96 / 31.16 | 37.76 / 30.70 | 37.86 / 30.85 |
+| Optical Flow raw | **38.33** / **31.89** | 37.45 / 30.35 | 37.54 / 30.39 | 37.66 / 30.72 | 38.13 / 31.63 | 37.68 / 30.49 | 37.73 / 30.80 |
+| Camera + raw, Edge Aegis | **38.15** / **31.52** | 37.28 / 29.79 | 37.44 / 30.07 | 37.58 / 30.41 | 37.98 / 31.32 | 37.60 / 30.40 | 37.68 / 30.70 |
+
+At x4, Optical Flow raw, at 1/4, 2/4 and 3/4:
+
+- f8199: 34.83, 33.49, 35.13;
+- f8647: 34.27, 33.22, 34.50;
+- f8663: 34.35, 33.26, 34.60;
+- EchoFG, for comparison: 35.06, 33.77, 35.36.
+
+On the walker's box (x 960-1200, y 560-860, pair 13): EchoFG 32.85 dB, f7 30.42, f455 31.38,
+f8647 32.85. The band becomes EchoFG's ghost.
+
+What these numbers say:
+
+- **Confirmation helps, but never taking one frame helps more.** Confirmed by a picture either
+  side, taking one frame beats taking it unconfirmed: f8647 is 0.07 to 0.16 dB above f455. But it
+  is below never taking one (f8199), in every row and in the uncovered column too.
+- **f8199 is the closest to EchoFG.** It is OccFG with its own choice of vector, always blended.
+  - Inside the picture it is equal or better: 38.28, 38.52, 38.33 against 38.26, 38.52, 38.30.
+  - At the edges it is 0.46 to 0.54 dB below.
+- **More candidates are worth 0.12 to 0.17 dB** (f471 over f455), for 0.4 to 0.6 ms more.
+
+**Where it leaves OccFG.** On this bench, a point taken whole from one frame costs more than it
+gains. That holds even where a picture either side confirms the point is hidden in the other frame.
+The fields that decide it are wrong exactly where the decision matters: on flat subjects and at
+their edges. What would decide it is where the subject is at the time between. The fields do not
+give that on a flat subject; a learned interpolator learns it from pictures, at another cost. The
+filter keeps OccFG at flags 7.
+
+### RIFE, a learned interpolator (`--fggens rife,rifelite,rife426`, 8 December 2026)
+
+**Why.** The OccFG experiments ended on what the fields cannot know: where a flat subject is at the
+time between. A learned interpolator learns that from pictures. VFG is one already, NVIDIA's own
+and closed. RIFE (Practical-RIFE, MIT) is the open one that players and video tools use most.
+
+**How it runs on the bench.**
+
+- **The models** are the ones vs-mlrt converts to ONNX: AmusementClub/vs-mlrt, release
+  `external-models`, the archives `rife_v4.25.7z`, `rife_v4.25_lite.7z` and `rife_v4.26.7z`. The
+  files of their `rife` folder go in `models\rife`, not in git. They are fp32.
+- **The input** is one tensor of eleven planes:
+  - the picture before and the picture now, RGB from 0 to 1;
+  - the instant;
+  - the grid the network samples with: x and y from -1 to 1, then the step between two pixels.
+- **The size** has to be a multiple of 32 (64 for 4.26, 128 for the lite model). The pictures are
+  carried to it by repeating their last row, 1088 rows (1152 for the lite model), and the picture
+  made is cropped back.
+- **ONNX Runtime 1.24.4 with DirectML 1.15.4**, on the 4060.
+- **Two ways to run it**, which give the same pictures to the last digit of every column:
+  - *through the CPU* (`rife`...): the time is the run's as the CPU sees it, the pair's upload and
+    the picture's read back included;
+  - *on the GPU* (`rifegpu`...): DirectML on a Direct3D 12 device of the harness's own, the input
+    and the output in its buffers. The time is the GPU's between a mark before the network and one
+    after it, over three runs one after the other. A run takes 1.55 to 1.93 ms of the CPU to record.
+
+**1080p x2.** EchoFG on Optical Flow raw. RIFE's GPU time is the network's own, on the GPU:
+
+| | Whole | Edges | Inside | Across a cut | Occlusions | Uncovered | Covered | GPU |
+|---|---|---|---|---|---|---|---|---|
+| EchoFG | 38.33 | 38.91 | 38.52 | 16.73 | 31.91 | 31.89 | 31.82 | **0.85 ms** |
+| NVIDIA VFG, medium | 38.85 | 39.66 | **38.91** | 12.41 | 32.64 | 32.62 | 32.58 | 4.49 ms |
+| RIFE 4.25 | 38.84 | 39.63 | 38.88 | 15.87 | **32.82** | 32.82 | **32.81** | 64.86 ms |
+| RIFE 4.25 lite | 38.65 | 39.39 | 38.72 | **18.93** | 32.52 | 32.58 | 32.48 | 56.13 ms |
+| RIFE 4.26 | **38.86** | **39.67** | 38.90 | 17.32 | 32.81 | **32.83** | 32.80 | 64.13 ms |
+
+Through the CPU, RIFE 4.25 took 97 ms a picture.
+
+**x4**, the whole picture at 1/4, 2/4 and 3/4, then the uncovered column:
+
+| | 1/4 | 2/4 | 3/4 | Uncovered | Across a cut |
+|---|---|---|---|---|---|
+| EchoFG | 35.06 | 33.77 | 35.36 | 27.55 | 19.64 |
+| NVIDIA VFG, medium | **35.50** | **34.29** | **35.80** | **28.01** | **30.36** |
+| RIFE 4.25 | 35.38 | 34.16 | 35.56 | 27.94 | 22.75 |
+| RIFE 4.26 | 35.37 | 34.18 | 35.66 | 27.98 | 22.36 |
+
+**Three pairs looked at**, x2, the box where the generators go most wrong, then the whole picture:
+
+| Pair | EchoFG | OccFG f7 | NVIDIA VFG | RIFE 4.26 |
+|---|---|---|---|---|
+| The walker in front of a railing (13), x 960-1200, y 560-860 | 33.77 | 32.00 | 34.20 | **36.27** |
+| A head moving sideways (52), x 1200-1440, y 660-900 | 34.98 | 33.36 | 34.93 | **35.57** |
+| A head at the frame's right edge (69), x 1680-1920, y 640-880 | 24.39 | 25.94 | **35.37** | 34.35 |
+| The whole picture: 13, 52, 69 | 39.57, 46.92, 36.30 | 38.68, 46.00, 36.07 | 40.27, 46.92, 40.07 | **40.53**, **47.25**, **40.17** |
+
+On the pictures:
+
+- **The walker.** RIFE draws the trousers whole, their edge sharp: no ghost, no dots. VFG is close
+  to it, a little softer. EchoFG leaves a ghost, OccFG dots along the edge.
+- **The head at the frame's edge.** EchoFG and OccFG draw blocks. VFG and RIFE both draw the
+  head's edge.
+
+**4K** does not work as the models are. Through the CPU, RIFE 4.26 made pictures at 19.33 dB,
+below the plain blend's 33.75, at 384 ms each. On the GPU, the work did not finish within the
+harness's 10 s. vs-mlrt allows no other scale than 1 for RIFE 4.7 and later, though its own advice
+for 4K is a scale of 0.5.
+
+What these numbers say:
+
+- **RIFE makes VFG's pictures**: equal on the whole picture at x2, ahead where something is
+  uncovered (0.2 dB) and on the walker (2 dB in the box), 0.1 to 0.25 dB behind at x4.
+- **It knows no cut.** It blends across one, where VFG's own test shows the new shot at x4.
+- **It costs fourteen times VFG's time**: 64 ms a picture at 1080p, against 4.5 for VFG and 0.85
+  for EchoFG. At 60 Hz a refresh lasts 16.7 ms. The lite model is hardly faster (56 ms), its
+  size a multiple of 128 adding 64 rows.
+- **What would make it faster** is outside the bench as it stands:
+  - half floats, which DirectML runs on the tensor cores, need the model converted;
+  - TensorRT is NVIDIA's, where VFG already gives the same pictures at 4.5 ms.
+
+RIFE stays on the bench as the open measure of a learned interpolator. Nothing of it went into the
+filter until the maintainer asked for it to be tried on GPUs well above the 4060 (*RIFE in half
+floats, and as the filter runs it*, below).
+
+### EchoFG keeps the pair's passes (`--tfggen --fggens echo,echofresh`, 8 December 2026)
+
+EchoFG's passes are of two kinds:
+
+- **the pair's**: the grain's floor (with grain matching on), the match errors, the vectors splatted
+  onto the picture before and their errors. They depend on the two pictures and the motion alone.
+- **the picture's**: the splats to its time, the two hypotheses, the holes, the drawing. They depend
+  on its time as well.
+
+The pair's passes leave five buffers that no pass of a picture writes, and they read neither the
+time nor the grain's seed. So the filter runs them for the first picture of a pair and keeps them
+for the next. `CEchoSynth11::Make` takes a `pairKey` for this, and the frame maker gives it one. The
+key is new at every pair, at every motion measured or made one, and whenever the stage's vectors
+change.
+
+**The checks.** Every run below passes them:
+
+- `echo` makes every picture as the filter now does, and a twin makes each from nothing. The two
+  pictures are the same to the byte: 144 of 144 at x4, among them the 96 that come after the first
+  of their pair.
+- `echofresh` makes them all from nothing, as EchoFG did before. Its PSNR is the same as `echo`'s
+  to the last digit, in every column.
+- `--tcadencemade` makes four pictures of one pair, straight and through the frame maker. Halfway
+  through, the vectors change under a new name. Every picture is the one made from nothing, and
+  kept under the old name the changed ones come out otherwise: the check can fail.
+
+**The GPU a picture.** The film is taken one picture in four, so three are made a pair. The motion is
+Optical Flow raw, on the RTX 4060:
+
+| | The first of a pair | Each after it | Every pass (before) |
+|---|---|---|---|
+| 1080p SDR, grain matching (the filter's) | 1.20 ms | 0.54 ms | 1.20 ms |
+| 1080p SDR, no grain matching | 0.85 ms | 0.53 ms | 0.84 ms |
+| 1080p HDR (no grain matching) | 1.60 ms | 1.17 ms | 1.50 ms |
+| 4K SDR, grain matching, cells of 4 | 3.51 ms | 1.53 ms | 3.40 ms |
+| 4K HDR, cells of 4 | 4.79 ms | 3.73 ms | 4.74 ms |
+
+- **The grain's floor is a pair pass, and the costliest one.** So an SDR picture after the first
+  takes less than half of what the first does.
+- **At x2, with one picture a pair, nothing changes:** 1.20 ms against 1.19.
+- **The sources make no difference** (x4, 1080p, grain matching). EchoStorm gives 0.79 against
+  1.20, EchoStorm with Edge Aegis 0.77 against 1.18, and Camera + raw 0.77 against 1.19. These are
+  the means of the three pictures.
+- **Where it counts.** At 24 fps on 60Hz the frame generation makes two pictures a pair; at 120Hz it
+  makes four or five.
+- **The renderer still times the first picture of a pair**, and counts that time for each picture:
+  its schedule plans the later ones at the first one's cost.
+
+### RIFE in half floats, and as the filter runs it (`--fggens echo,riferender`, 9 December 2026)
+
+**Why.** The maintainer means to try RIFE on GPUs well above the RTX 4060, an RTX 4080 and an
+RTX 5090, and it went into the filter for that (*Pictures made by*: *RIFE (EchoFG when late)*).
+The models it could take were measured first, one a run, alone with EchoFG on the card: nine
+generators at once had its 8 GB full and paging.
+
+**The models** `rife_convert.py` makes from vs-mlrt's RIFE 4.26:
+
+- *its size known*: the input's and the output's height and width named, so that DirectML builds
+  the whole network for the size as the session is made;
+- *fp16*: the weights and the work in half floats, the input and the output too, where the tensor
+  cores take them;
+- *fp16, the grids in 32-bit floats*: the grids the five warps sample with kept in 32-bit floats,
+  a coordinate from -1 to 1 in a half float being to half a pixel near the edges at 1920 wide;
+- *scale 0.5*: Practical-RIFE's scale for 4K, the flow found on the pictures reduced by two;
+- *flow*, the filter's: the end cut off. The network gives the flow it found to each picture and
+  the mask that blends them, and the filter's own pass makes the picture from them as that end did,
+  at the pictures' size and in 32-bit floats (`Shaders/d3d12/cs_rife_unpack.hlsl`). Above 2560x1440
+  the network works at half the pictures' size, the flow and the mask carried back to it.
+
+The filter's is run by `riferender`, which is the filter's own code (`CRifeGenerator`): its Direct3D
+12 device, its passes and its session. Its time is the filter's, from the pair's packing to the
+picture made.
+
+**1080p x2**, EchoFG on Optical Flow raw:
+
+| | Whole | Edges | Inside | Across a cut | Occlusions | Uncovered | Covered | GPU |
+|---|---|---|---|---|---|---|---|---|
+| EchoFG | 38.33 | 38.91 | 38.52 | 16.73 | 31.91 | 31.89 | 31.82 | **0.83 ms** |
+| RIFE 4.26, vs-mlrt's | **38.86** | **39.67** | **38.90** | 17.32 | 32.81 | **32.83** | **32.80** | 62.24 ms |
+| its size known | **38.86** | **39.67** | **38.90** | 17.32 | 32.81 | **32.83** | **32.80** | 58.65 ms |
+| fp16 | 38.71 | 39.48 | 38.75 | 17.31 | 32.80 | 32.82 | 32.79 | 47.73 ms |
+| **the filter's**: flow, fp16 | 38.84 | 39.62 | 38.88 | 17.31 | 32.81 | 32.82 | 32.79 | 46.71 ms |
+
+- **Half floats** take 19 % off the time of the model whose size is known, 47.7 ms against 58.7, and
+  0.15 dB off the whole picture. Most of the network's operations are not convolutions (157
+  additions, multiplications and activations against 59 convolutions), and tensor cores speed up
+  only those.
+- **The grids in 32-bit floats** gave pictures at 11.17 dB, nothing like RIFE's, and the filter's
+  code, run on that model, the same to the last digit: DirectML does not take the model so made.
+  It was left there.
+- **The last warp in 32-bit floats** gives back what half floats took: 38.84 against 38.86, for less
+  time than half floats throughout. 46.81 ms as its session was warmed up.
+
+**1080p x4**, the whole picture at 1/4, 2/4 and 3/4, then the uncovered column: the filter's makes
+the 32-bit model's within 0.01 dB.
+
+| | 1/4 | 2/4 | 3/4 | Uncovered | Across a cut | GPU |
+|---|---|---|---|---|---|---|
+| EchoFG | 35.06 | 33.77 | 35.36 | 27.55 | 19.64 | 0.64 ms |
+| RIFE 4.26, vs-mlrt's (8 December) | 35.37 | 34.18 | 35.66 | 27.98 | 22.36 | |
+| the filter's: flow, fp16 | 35.36 | 34.18 | 35.65 | 27.98 | 22.36 | 47.09 ms |
+
+**4K** does not work with RIFE's models as they are: at its scale 0.5, in 32-bit floats as in half
+ones, the whole picture was at 19.06 dB, below the plain blend's 33.75, for 171 ms a picture in half
+floats. The filter's network works at half the size there, 1920x1088: the same work as at 1080p,
+and pictures warped at 4K. **4K x2**:
+
+| | Whole | Edges | Inside | Across a cut | Occlusions | Uncovered | Covered | GPU |
+|---|---|---|---|---|---|---|---|---|
+| EchoFG | 38.60 | 39.22 | 38.79 | 16.69 | 32.48 | 32.47 | 32.45 | **3.75 ms** |
+| NVIDIA VFG, medium | 39.14 | 39.97 | 39.21 | 12.43 | 33.06 | 33.05 | 33.02 | 5.90 ms |
+| **the filter's RIFE** | **39.21** | **40.01** | **39.27** | **17.10** | **33.22** | **33.24** | **33.22** | 48.26 ms |
+
+**4K x4**:
+
+| | 1/4 | 2/4 | 3/4 | Uncovered | Across a cut | GPU |
+|---|---|---|---|---|---|---|
+| EchoFG | 35.20 | 33.88 | 35.51 | 28.03 | 19.57 | **2.90 ms** |
+| NVIDIA VFG, medium | **35.70** | 34.25 | **35.99** | 28.26 | **30.61** | 6.12 ms |
+| the filter's RIFE | 35.61 | **34.37** | 35.89 | **28.41** | 22.26 | 49.23 ms |
+
+What these numbers say:
+
+- **At 4K the filter's RIFE makes the best pictures** at x2, 0.07 dB above VFG over the whole picture
+  and 0.19 where something is uncovered, and at x4 VFG's within 0.12 dB either way.
+- **It costs eight times VFG's time at 4K**, 48 ms a picture against 5.9, and the same at 1080p as at
+  4K. A 24 fps film at 60Hz wants two pictures made every 41.7 ms: on the 4060 RIFE can make fewer
+  than one in two, the rest EchoFG's.
+- **It knows no cut**, where VFG's own test shows the new shot at x4; the filter makes nothing across
+  one whoever makes the pictures (the manual's *Across a cut nothing is made*).
+- **What would make it faster** is TensorRT, NVIDIA's own runtime, not built yet.
+
 ## 3. What each needs, and what may be shipped
 
 | Generator | API | Its runtime | Ships with the filter? |
 |---|---|---|---|
 | EchoFG | Direct3D 11 (the filter's) | ours (EchoStorm, MIT) | yes |
 | NVIDIA VFG | CUDA (D3D11 or D3D12 by interop) | nvidia-vfx (NVIDIA licence, Ada and Blackwell) | no: beside the filter, as nvngx |
+| RIFE | Direct3D 12 (DirectML, through ONNX Runtime) | vs-mlrt's ONNX of Practical-RIFE (MIT), ONNX Runtime (MIT), DirectML (Microsoft's terms, redistributable) | its own zip, a folder beside the 64-bit filter: 47 ms a picture at 1080p on the 4060 |
 | DLSS FG | Direct3D 12 | nvngx_dlssg.dll (NVIDIA) | no: beside the filter |
 | ANR FG | Direct3D 12 (Vulkan inside) | Apex Compute, no licence published | no: bench only |
 | FSR 3.1 FG | Direct3D 12 | AMD signed DLLs (MIT SDK) | yes, the signed DLLs |

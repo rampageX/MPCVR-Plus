@@ -196,6 +196,9 @@
 #define IDF_PS_11_MPV_COMBINE_AR        1954
 #define IDF_PS_11_MPV_CHROMA_AR         1955
 #define IDF_CS_11_DLSS_GLOBAL_BLUR      1956
+// RIFE's input and output on Direct3D 12 (Source/FrameGen/rife)
+#define IDF_CS_12_RIFE_PACK             1957
+#define IDF_CS_12_RIFE_UNPACK           1958
 // EchoStorm's motion estimate and its FlowFix (Source/FrameGen/echo), numbered as the
 // frame generation branch numbers them
 #define IDF_CS_11_ECHO_LUMA             2100
@@ -233,6 +236,9 @@
 #define IDF_CS_11_EDGE_VECDOWN          2128
 #define IDF_CS_11_EDGE_UP               2129
 #define IDF_CS_11_EDGE_MERGE            2130
+// OccFG, a frame generator of its own, measured on the bench and not in the filter: EchoFG's analysis, its
+// own drawing (Source/FrameGen/occ/OccSynth11.cpp; tools/dlssnr_probe/FG_BENCH.md says what it measured)
+#define IDF_CS_11_OCC_SYNTH             2131
 #define IDC_EDIT1                       1001
 #define IDC_EDIT2                       1002
 #define IDC_EDIT_DISPLAYMAX             1003
