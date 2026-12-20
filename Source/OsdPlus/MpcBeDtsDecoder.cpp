@@ -1,6 +1,9 @@
 // MPC-BE IMpaDecFilter.h exposes a C++ MFC CString return value, not a BSTR.
 // Keep the exact type and calling convention in this translation unit so the
 // renderer's ATL-only precompiled header and its other code remain unchanged.
+// Use the MFC type declarations without MFC's forced DLL startup object:
+// this DirectShow renderer already owns DllMain.
+#define _AFX_NOFORCE_LIBS
 #include <afxwin.h>
 #include <atlbase.h>
 #include <dshow.h>
