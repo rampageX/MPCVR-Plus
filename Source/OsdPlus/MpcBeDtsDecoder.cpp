@@ -4,15 +4,7 @@
 // Use the MFC type declarations without MFC's forced DLL startup object:
 // this DirectShow renderer already owns DllMain.
 #define _AFX_NOFORCE_LIBS
-#include <afxwin.h>
-// Resolve the CString/exception helpers without the header's forced startup.
-// A normal library reference pulls only objects needed by this translation unit.
-#ifdef _DEBUG
-#pragma comment(lib, "uafxcwd.lib")
-#else
-#pragma comment(lib, "uafxcw.lib")
-#endif
-#include <atlbase.h>
+#include <afx.h>
 #include <dshow.h>
 #include "AudioFormats.h"
 
@@ -36,8 +28,14 @@ interface __declspec(uuid("2067C60F-752F-4EBD-B0B1-4CBC5E00741C")) IMpaDecFilter
 }
 
 std::wstring_view QueryMpcBeDtsDecoder(IBaseFilter* filter) {
-    CComPtr<IMpaDecFilter> decoder;
-    if (!filter || FAILED(filter->QueryInterface(IID_PPV_ARGS(&decoder)))) return {};
+    IMpaDecFilter* decoder = nullptr;
+    if (!filter || FAILED(filter->QueryInterface(__uuidof(IMpaDecFilter),
+            reinterpret_cast<void**>(&decoder))) || !decoder) return {};
+    // Do not instantiate ATL's MFC-aware throwing COM helpers.
+    struct ReleaseDecoder {
+        IMpaDecFilter* p;
+        ~ReleaseDecoder() { p->Release(); }
+    } release{decoder};
     // Read only. No graph changes or decoder settings calls. The result's string
     // manager belongs to the producer; CString releases through that manager.
     try {
@@ -46,7 +44,10 @@ std::wstring_view QueryMpcBeDtsDecoder(IBaseFilter* filter) {
         if (length <= 0 || length > 4096) return {};
         return OsdAudio::MpcBeDtsDecoderProfile({status.GetString(), static_cast<std::size_t>(length)});
     } catch (CException* e) {
-        if (e) e->Delete();
+        // The exception belongs to the decoder. Invoke its virtual deleting
+        // destructor for dynamically allocated exceptions without importing
+        // MFC's non-virtual CException::Delete helper into the renderer.
+        if (e && e->m_bAutoDelete) delete e;
     } catch (...) {
     }
     return {};
