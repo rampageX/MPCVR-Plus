@@ -61,7 +61,9 @@ int main()
 	Check(MpcBeDtsDecoderProfile(L"").empty(), "unavailable decoder report");
 	printf("-- nominal DTS 96/24 depth fallback\n");
 	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 0) == 24, "missing depth of explicitly identified DTS 96/24");
-	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 16) == 16, "reported depth takes priority");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 32) == 24, "remuxed DTS 96/24 with 32-bit graph representation");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 24) == 24, "confirmed DTS 96/24 with matching depth");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 16) == 24, "source profile supplies nominal precision");
 	Check(OsdAudio::DisplayDtsDepth(L"DTS Core", 0) == 0, "plain DTS Core depth not invented");
 	Check(OsdAudio::DisplayDtsDepth(L"DTS", 0) == 0, "unresolved DTS profile depth not invented");
 	Check(OsdAudio::DisplayDtsDepth(L"DTS-HD Master Audio", 0) == 0, "DTS-HD depth not invented");

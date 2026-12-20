@@ -195,10 +195,12 @@ inline std::wstring_view MpcBeDtsDecoderProfile(std::wstring_view status) {
     if (name == L"dts-hd hra + dts:x imax") return L"DTS-HD High Resolution + DTS:X IMAX";
     return {};
 }
-// DTS 96/24 explicitly identifies the nominal 24-bit format. Some splitters
-// omit the depth; never infer it for plain DTS or from decoded PCM precision.
+// DTS 96/24 explicitly identifies the nominal 24-bit source format.
+// A splitter can expose either no depth or a 32-bit sample representation
+// after remuxing. Neither changes the source profile's nominal precision.
+// Other codecs retain the graph's reported depth.
 inline unsigned DisplayDtsDepth(std::wstring_view codec, unsigned reported) {
-    return !reported && codec == L"DTS 96/24" ? 24 : reported;
+    return codec == L"DTS 96/24" ? 24 : reported;
 }
 inline Details Parse(Guid subtype, Guid format, const void* data, std::size_t size,
                      std::uint32_t current=0, bool mpcBeProfile=false) {
