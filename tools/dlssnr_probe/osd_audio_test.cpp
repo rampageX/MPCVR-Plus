@@ -59,6 +59,13 @@ int main()
 	Check(MpcBeDtsDecoderProfile(L"Codec: dts 96/24 unknown\r\n").empty(), "unknown DTS extension is not guessed");
 	Check(MpcBeDtsDecoderProfile(L"Codec: aac\r\nOutput: dts 96/24").empty(), "unrelated codec ignored");
 	Check(MpcBeDtsDecoderProfile(L"").empty(), "unavailable decoder report");
+	printf("-- nominal DTS 96/24 depth fallback\n");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 0) == 24, "missing depth of explicitly identified DTS 96/24");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS 96/24", 16) == 16, "reported depth takes priority");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS Core", 0) == 0, "plain DTS Core depth not invented");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS", 0) == 0, "unresolved DTS profile depth not invented");
+	Check(OsdAudio::DisplayDtsDepth(L"DTS-HD Master Audio", 0) == 0, "DTS-HD depth not invented");
+	Check(OsdAudio::DisplayDtsDepth(L"Float PCM", 32) == 32, "PCM depth unchanged");
 	printf("\n%d failure(s)\n", g_failures);
 	return g_failures ? 1 : 0;
 }

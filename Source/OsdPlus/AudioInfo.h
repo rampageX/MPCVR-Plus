@@ -40,11 +40,12 @@ class COsdAudioInfo {
                     id.Data4[4], id.Data4[5], id.Data4[6], id.Data4[7]);
             }
         }
+        const auto bits = OsdAudio::DisplayDtsDepth(codec, info.Bits);
         return std::format(L"{}, {}, {}, {}, {}", codec,
             info.Rate ? std::format(L"{} Hz{}", info.Rate,
                 codec == L"DTS 96/24" && info.Rate == 48000 ? L" (core)" : L"") : L"sample rate N/A",
             info.Channels ? std::format(L"{} ch", info.Channels) : L"channels N/A",
-            info.Bits ? std::format(L"{}-bit", info.Bits) : L"depth N/A",
+            bits ? std::format(L"{}-bit", bits) : L"depth N/A",
             info.BitRate ? std::format(L"{:.0f} kb/s", info.BitRate / 1000.0) : L"rate N/A");
     }
     static bool IsPcm(const CMediaType& mt) {
