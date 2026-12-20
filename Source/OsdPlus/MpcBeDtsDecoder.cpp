@@ -5,6 +5,13 @@
 // this DirectShow renderer already owns DllMain.
 #define _AFX_NOFORCE_LIBS
 #include <afxwin.h>
+// Resolve the CString/exception helpers without the header's forced startup.
+// A normal library reference pulls only objects needed by this translation unit.
+#ifdef _DEBUG
+#pragma comment(lib, "uafxcwd.lib")
+#else
+#pragma comment(lib, "uafxcw.lib")
+#endif
 #include <atlbase.h>
 #include <dshow.h>
 #include "AudioFormats.h"
