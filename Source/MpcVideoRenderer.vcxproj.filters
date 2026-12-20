@@ -36,6 +36,9 @@
     <ClCompile Include="Helper.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="OsdPlus\MpcBeDtsDecoder.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="PropPage.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

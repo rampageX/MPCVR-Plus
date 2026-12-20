@@ -6,6 +6,7 @@
 
 #include "../../Source/OsdPlus/AudioSelection.h"
 #include "../../Source/OsdPlus/AudioDepth.h"
+#include "../../Source/OsdPlus/AudioFormats.h"
 #include <cstdio>
 #include <initializer_list>
 #include <vector>
@@ -48,6 +49,16 @@ int main()
 	Check(OsdAudioDepth(3, 32) == 32, "float 32 bits");
 	Check(OsdAudioDepth(0x2001, 65535) == 0, "an impossible depth refused");
 
+	printf("-- DTS decoder profile recognition\n");
+	using OsdAudio::MpcBeDtsDecoderProfile;
+	Check(MpcBeDtsDecoderProfile(L"Codec: dts 96/24\r\nSample rate: 96000 Hz") == L"DTS 96/24", "DTS X96 confirmed by decoder");
+	Check(MpcBeDtsDecoderProfile(L"Codec: dts, 24-bit\r\n") == L"DTS Core", "generic DTS decoder report");
+	Check(MpcBeDtsDecoderProfile(L"Codec: dts-es\r\n") == L"DTS-ES", "DTS ES");
+	Check(MpcBeDtsDecoderProfile(L"Codec: dts-hd ma + dts:x imax\r\n") == L"DTS-HD Master Audio + DTS:X IMAX", "DTS HD profile not truncated");
+	Check(MpcBeDtsDecoderProfile(L"Input: dts\r\nOutput: SPDIF").empty(), "bitstream only does not prove decoder profile");
+	Check(MpcBeDtsDecoderProfile(L"Codec: dts 96/24 unknown\r\n").empty(), "unknown DTS extension is not guessed");
+	Check(MpcBeDtsDecoderProfile(L"Codec: aac\r\nOutput: dts 96/24").empty(), "unrelated codec ignored");
+	Check(MpcBeDtsDecoderProfile(L"").empty(), "unavailable decoder report");
 	printf("\n%d failure(s)\n", g_failures);
 	return g_failures ? 1 : 0;
 }

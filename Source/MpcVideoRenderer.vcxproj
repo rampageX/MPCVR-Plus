@@ -105,6 +105,9 @@
     <ClCompile Include="DXVA2VP.cpp" />
     <ClCompile Include="Helper.cpp" />
     <ClCompile Include="MediaSampleSideData.cpp" />
+    <ClCompile Include="OsdPlus\MpcBeDtsDecoder.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="PropPage.cpp" />
     <ClCompile Include="SettingsPage\SettingsPage.cpp" />
     <ClCompile Include="renbase2.cpp" />

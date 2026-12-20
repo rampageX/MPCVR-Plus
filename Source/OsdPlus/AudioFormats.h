@@ -174,6 +174,27 @@ inline std::wstring_view MpcBeDtsProfile(unsigned profile) {
     default: return {};
     }
 }
+// MPC-BE's decoder reports the actual DTS profile after decoding. The splitter
+// may expose only the generic DTS media type, particularly for X96 and ES.
+inline std::wstring_view MpcBeDtsDecoderProfile(std::wstring_view status) {
+    constexpr std::wstring_view prefix = L"Codec: ";
+    if (!status.starts_with(prefix)) return {};
+    status.remove_prefix(prefix.size());
+    const auto name = status.substr(0, status.find_first_of(L",\r\n"));
+    if (name == L"dts 96/24") return L"DTS 96/24";
+    if (name == L"dts-es") return L"DTS-ES";
+    // "dts" is the decoder's generic descriptor (also used for unknown profiles).
+    // Do not override an existing splitter profile with this generic name.
+    if (name == L"dts") return L"DTS Core";
+    if (name == L"dts-hd hra") return L"DTS-HD High Resolution";
+    if (name == L"dts-hd ma") return L"DTS-HD Master Audio";
+    if (name == L"dts express") return L"DTS Express";
+    if (name == L"dts-hd ma + dts:x") return L"DTS-HD Master Audio + DTS:X";
+    if (name == L"dts-hd ma + dts:x imax") return L"DTS-HD Master Audio + DTS:X IMAX";
+    if (name == L"dts-hd hra + dts:x") return L"DTS-HD High Resolution + DTS:X";
+    if (name == L"dts-hd hra + dts:x imax") return L"DTS-HD High Resolution + DTS:X IMAX";
+    return {};
+}
 inline Details Parse(Guid subtype, Guid format, const void* data, std::size_t size,
                      std::uint32_t current=0, bool mpcBeProfile=false) {
     Details out;

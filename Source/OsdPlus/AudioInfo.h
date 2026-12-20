@@ -9,6 +9,9 @@ interface __declspec(uuid("DA395FA3-4A3E-4D85-805E-0BEFF53D4BCD")) IOsdStreamSwi
     STDMETHOD_(bool, IsActive)() PURE;
 };
 
+// Implemented separately with the exact MPC-BE MFC CString ABI.
+std::wstring_view QueryMpcBeDtsDecoder(IBaseFilter* filter);
+
 class COsdAudioInfo {
     CComPtr<IPin> m_rendererInput;
     static bool HasMpcBeProfile(IPin* pin) {
@@ -19,10 +22,15 @@ class COsdAudioInfo {
         info.pFilter->Release();
         return SUCCEEDED(hr) && OsdAudio::MpcBeProfileSource(OsdAudio::FromGuid(clsid));
     }
-    static std::wstring Format(const CMediaType& mt, DWORD current = 0, bool mpcBeProfile = false) {
+    static std::wstring Format(const CMediaType& mt, DWORD current = 0, bool mpcBeProfile = false,
+                               IBaseFilter* decoder = nullptr) {
         const auto info = OsdAudio::Parse(OsdAudio::FromGuid(mt.subtype), OsdAudio::FromGuid(mt.formattype),
             mt.pbFormat, mt.cbFormat, current, mpcBeProfile);
         std::wstring codec(info.Encoding.Name);
+        if (decoder && codec == L"DTS") {
+            const auto profile = QueryMpcBeDtsDecoder(decoder);
+            if (!profile.empty()) codec = profile;
+        }
         if (codec.empty()) {
             codec = std::format(L"Audio 0x{:X}", info.Tag);
             if (!(info.Identity == OsdAudio::Guid{})) {
@@ -33,7 +41,8 @@ class COsdAudioInfo {
             }
         }
         return std::format(L"{}, {}, {}, {}, {}", codec,
-            info.Rate ? std::format(L"{} Hz", info.Rate) : L"sample rate N/A",
+            info.Rate ? std::format(L"{} Hz{}", info.Rate,
+                codec == L"DTS 96/24" && info.Rate == 48000 ? L" (core)" : L"") : L"sample rate N/A",
             info.Channels ? std::format(L"{} ch", info.Channels) : L"channels N/A",
             info.Bits ? std::format(L"{}-bit", info.Bits) : L"depth N/A",
             info.BitRate ? std::format(L"{:.0f} kb/s", info.BitRate / 1000.0) : L"rate N/A");
@@ -114,7 +123,8 @@ public:
                 CComPtr<IOsdBitRateInfo> bitrate;
                 if (upstream) upstream->QueryInterface(IID_PPV_ARGS(&bitrate));
                 if (bitrate) rate = bitrate->GetCurrentBitRate();
-                input = Format(inType, rate, HasMpcBeProfile(upstream));
+                input = Format(inType, rate, HasMpcBeProfile(upstream),
+                    IsPcm(outType) ? filter.p : nullptr);
                 decoded = Format(outType);
                 break;
             }
