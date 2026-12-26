@@ -50,6 +50,7 @@
       <ModuleDefinitionFile>MpcVideoRenderer.def</ModuleDefinitionFile>
       <ImageHasSafeExceptionHandlers>false</ImageHasSafeExceptionHandlers>
       <DelayLoadDLLs>d3d9.dll;dxva2.dll;dxgi.dll;d3d11.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <DelayLoadDLLs Condition="'$(Platform)'=='x64'">d3d12.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
     <PreBuildEvent>
       <Command>..\update_revision.cmd</Command>
@@ -81,12 +82,14 @@
     <ClCompile Include="Upscale\MpvShader.cpp" />
     <ClCompile Include="DX11VideoProcessor.cpp" />
     <ClCompile Include="DX11VideoProcessorClean.cpp" />
+    <ClCompile Include="Clean\Deblock.cpp" />
     <ClCompile Include="DX11LogoHider.cpp" />
     <ClCompile Include="Logo\LogoAnalysis.cpp" />
     <ClCompile Include="Logo\LogoLibrary.cpp" />
     <ClCompile Include="Logo\LogoWorker.cpp" />
     <ClCompile Include="DX11VideoProcessorDlss.cpp" />
     <ClCompile Include="DX11VideoProcessorMpv.cpp" />
+    <ClCompile Include="DX11VideoProcessorSharpen.cpp" />
     <ClCompile Include="DX11VideoProcessorPresent.cpp" />
     <ClCompile Include="Cadence\SceneCut.cpp" />
     <ClCompile Include="Motion\MotionStage.cpp" />
@@ -129,6 +132,7 @@
     <ClCompile Include="VideoRenderer.cpp" />
     <ClCompile Include="VideoRendererHdrTune.cpp" />
     <ClCompile Include="VideoRendererInputPin.cpp" />
+    <ClCompile Include="VideoRendererSettings.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="csputils.h" />
@@ -145,7 +149,7 @@
     <ClInclude Include="DLSS\DlssOpticalFlow.h" />
     <ClInclude Include="DLSS\DlssStabilizer.h" />
     <ClInclude Include="DLSS\DlssCompose.h" />
-    <ClInclude Include="DLSS\DlssPass.h" />
+    <ClInclude Include="GpuPass.h" />
     <ClInclude Include="DLSS\NvOF\nvOpticalFlowCommon.h" />
     <ClInclude Include="DLSS\NvOF\nvOpticalFlowD3D11.h" />
     <ClInclude Include="DLSS\DlssSR.h" />
@@ -176,12 +180,16 @@
     <ClInclude Include="HdrCurve.h" />
     <ClInclude Include="HdrCurveTune.h" />
     <ClInclude Include="ShippedPresets.h" />
+    <ClInclude Include="SettingsField.h" />
+    <ClInclude Include="Threads.h" />
     <ClInclude Include="HdrCurveTuneProbe.h" />
     <ClInclude Include="MediaSampleSideData.h" />
     <ClInclude Include="NvidiaAppSettings.h" />
     <ClInclude Include="PropPage.h" />
     <ClInclude Include="SettingsPage\SettingsPage.h" />
     <ClInclude Include="Clean\CleanParams.h" />
+    <ClInclude Include="Clean\Deblock.h" />
+    <ClInclude Include="GpuDone.h" />
     <ClInclude Include="DX11LogoHider.h" />
     <ClInclude Include="Logo\LogoAnalysis.h" />
     <ClInclude Include="Logo\LogoLibrary.h" />

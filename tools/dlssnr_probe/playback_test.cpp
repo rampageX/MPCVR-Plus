@@ -38,6 +38,9 @@
 //                                     Catmull-Rom, sharpening off; also scored against the file's
 //                                     own picture before it was reduced (a 4K frame for a 1080p one)
 //   playback_test.exe --chroma <png> --interlaced   the media type says interlaced, to see
+//   playback_test.exe --chroma <png> --size 1280x720 --parity <folder> [--filter <.ax>]   every choice that
+//                                     shows on a still picture, off the desktop, for parity_compare.py to set
+//                                     two builds side by side (parity_suite.inl)
 //   playback_test.exe --toggle          settings changed in full playback, as the player does
 //   playback_test.exe --delay N [--delayto M]   the Video delay setting, and moved while it plays;
 //                                     with MPCVR_PACING_TRACE set, pacing_report.py says where the pictures went
@@ -158,7 +161,7 @@ static int g_filmSdrTm = -1;      // --sdrtm 0 Fixed, 1 Metadata, 2 Measured
 static int g_filmToSdr = -1;      // --tosdr 0|1
 static int g_filmPreferDovi = -1; // --prefdovi 0|1
 static int g_filmCadence = -1;    // --cadence 0..2: where the cadence slips go (CADENCE_SLIPS_*)
-static int g_filmFrameGen = -1;   // --framegen 0..5: the frame generation (FRAMEGEN_*; 5 RIFE)
+static int g_filmFrameGen = -1;   // --framegen 0..6: the frame generation (FRAMEGEN_*; 5 RIFE, 6 OccFGv2)
 static int g_filmFrameGenTarget = 0; // --fgtarget N: at N pictures a second, the screen put in that rate; 0, its own
 static int g_filmFrameGenTargetTo = -1; // --fgtargetto N: and changed to N three seconds in, as Apply does
 static int g_filmFrameGenTo = -1;       // --framegento N: or the frame generation itself
@@ -199,7 +202,7 @@ static bool g_bLogo = false;           // --logo: the channel's logo found and h
 static int g_smallUpscaling = -1;      // --small N: another method under 5 %
 static int g_videoDelay = 0;           // --delay N: every picture N ms after its time (the Video delay setting)
 static int g_videoDelayTo = INT_MIN;   // --delayto N: and changed to N three seconds in, as the page's slider does
-static int g_nrScale = DLSSNR_SCALE_DEF;   // --nrscale N: DLSS 5 NR at N per cent of the picture's size
+static int g_nrScale = DLSSNR_SCALE_MAX;   // --nrscale N: DLSS 5 NR at N per cent of the picture's size; 0, Auto
 static int g_nrScaleTo = 0;            // --nrscaleto N: and changed to N three seconds in, as Apply does
 static int g_hz = 0;                   // --hz N: put the screen at N Hz for the run, and back after
 static int g_playerHz = 0;             // --playerhz N: ask for N Hz as a player does, the graph built
@@ -292,6 +295,7 @@ static bool g_bPageApply = false;      // --apply: press Apply before closing it
 // to take it; elsewhere RGB32 keeps the film exact.
 static bool NV12Source() { return g_bScalers || g_bToggle; }
 static bool g_bChroma10 = false;       // --chroma10: 10 bits, P010 against Y410
+static bool g_bPq = false;             // --parity: the ten bits said to be PQ in BT.2020
 static bool g_bInterlaced = false;     // --interlaced: the media type says so, to see who converts
 static std::vector<BYTE> g_refPicture; // BGRA, top-down, the picture --chroma plays
 // --upscale: the picture shown at this many times its size; and the file's picture before
@@ -344,6 +348,11 @@ public:
 			ex.VideoLighting          = DXVA2_VideoLighting_dim;
 			ex.VideoPrimaries         = DXVA2_VideoPrimaries_BT709;
 			ex.VideoTransferFunction  = DXVA2_VideoTransFunc_709;
+			if (g_bPq) {
+				ex.VideoTransferMatrix   = 9;    // BT.2020 non constant luminance, ST 2084, BT.2020: what LAV Filters says
+				ex.VideoTransferFunction = 15;
+				ex.VideoPrimaries        = 9;
+			}
 			vih2->dwControlFlags = ex.value;
 			if (g_bInterlaced) {
 				// Only the flag matters here: it decides which processor takes the picture.
@@ -1103,6 +1112,7 @@ struct Result {
 	int tuneFailures = 0;           // --hdrtune and its kin: what the curve's tune did, against what it is for
 	bool bTuneOnly = false;         // the run was the tune's alone: nothing else to judge
 	bool bTuneStopped = false;      // --stopat: the graph let go while the tune ran, its thread to be looked for after
+	int changeFailures = 0;         // --clean: a setting changed under a picture that then was not there any more
 	std::string error;
 };
 
@@ -1125,6 +1135,76 @@ static bool GrabDisplayed(IBaseFilter* pRenderer, std::vector<BYTE>& bgra, int& 
 	}
 	LocalFree(data);
 	return ok;
+}
+
+// --clean, on the runs that clean nothing: what a user does to a picture he is looking at. The
+// cleaning switched on and off while paused has to show on the picture held, which nothing sends
+// again, and a step that comes in the middle of a film (the 3D conversion, over a picture with bars)
+// has to find somewhere to draw.
+static int ChangesUnderAPicture(IMediaControl* pMC, IBaseFilter* pRenderer, IVideoRenderer* pVR, Settings_t sets)
+{
+	int failures = 0, w = 0, h = 0;
+	std::vector<BYTE> before, now;
+	const auto Grab = [&](std::vector<BYTE>& picture) {
+		Pump(500);
+		return GrabDisplayed(pRenderer, picture, w, h);
+	};
+	const auto Report = [&](const char* what, const double most) {
+		double sum = 0;
+		size_t n = 0;
+		if (Grab(now) && now.size() == before.size()) {
+			for (size_t i = 0; i + 3 < now.size(); i += 4) {
+				for (int k = 0; k < 3; k++) {
+					sum += std::abs((int)now[i + k] - (int)before[i + k]);
+				}
+				n += 3;
+			}
+		}
+		const double apart = n ? sum / n : 255.0;
+		const bool ok = apart <= most;
+		printf("   %-34s: %6.2f levels from the picture before%s\n", what, apart, ok ? "" : "  FAIL: the picture is lost");
+		failures += ok ? 0 : 1;
+	};
+
+	pMC->Pause();
+	if (!Grab(before)) {
+		printf("   the paused picture cannot be read: FAIL\n");
+		return 1;
+	}
+	sets.bDeband = true;
+	sets.iDebandLevel = 3;
+	pVR->SetSettings(sets);
+	Report("paused, debanding on", 3.0);
+	sets.iDeblock = DEBLOCK_Net;
+	sets.iDeblockLevel = 3;
+	pVR->SetSettings(sets);
+	Report("paused, deblocking on as well", 3.0);
+	sets.iDeblock = DEBLOCK_Off;
+	sets.bDeband = false;
+	pVR->SetSettings(sets);
+	Report("paused, both off again", 0.5);
+	pMC->Run();
+
+	CComQIPtr<IExFilterConfig> pConfig{ pRenderer };
+	CComQIPtr<IBasicVideo> pBasicVideo{ pRenderer };
+	long left = 0, top = 0, width = 0, height = 0;
+	if (pConfig && pBasicVideo && SUCCEEDED(pBasicVideo->GetDestinationPosition(&left, &top, &width, &height))) {
+		// Nothing else after the resize: the conversion is then the first step there is.
+		sets.iSharpen = SHARPEN_Disabled;
+		sets.bUseDither = false;
+		sets.bHdrCurve = false;
+		sets.iTexFormat = TEXFMT_8INT;
+		pVR->SetSettings(sets);
+		pBasicVideo->SetDestinationPosition(left + width / 8, top + height / 8, width - width / 4, height - height / 4);
+		Grab(before);
+		pConfig->Flt_SetInt("stereo3dTransform", 1);
+		Report("3D half over-under to interlaced", 60.0);
+		pConfig->Flt_SetInt("stereo3dTransform", 0);
+		Report("and back", 1.0);
+		pBasicVideo->SetDestinationPosition(left, top, width, height);
+		Pump(300);
+	}
+	return failures;
 }
 
 // The picture --chroma plays: the middle w x h of the file, so the renderer shows
@@ -1980,7 +2060,7 @@ static int ShowGreying()
 	int wrongFg = 0;
 	for (const bool bD3D11 : { false, true }) {
 		for (const bool bAhead : { false, true }) {
-			for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife }) {
+			for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2 }) {
 			for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 				Settings_t sets;
 				sets.bUseD3D11 = bD3D11;
@@ -2001,7 +2081,7 @@ static int ShowGreying()
 					|| g.bCadenceSlips != (bList && fg == FRAMEGEN_Off) || !bOthersKept;
 				wrongFg += bWrong;
 				printf("%-9s %-9s %-9s %-8s %-8s %-8s %-9s %-8s %-6s%s\n", bD3D11 ? "yes" : "no", bAhead ? "on" : "off",
-					fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : "EchoFG",
+					fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : "EchoFG",
 					slips == CADENCE_SLIPS_OnCutOrMade ? "ticked" : "-",
 					g.bFrameGenList ? "live" : "GREYED", g.bFrameGenTarget ? "live" : "GREYED", g.bFrameGenVfg ? "live" : "GREYED",
 					g.bCadenceSlips ? "live" : "GREYED", bOthersKept ? "kept" : "MOVED", bWrong ? "   <-- WRONG" : "");
@@ -2020,8 +2100,9 @@ static int ShowGreying()
 
 	// The motion vectors: each DLSS step's list with that step -- DLSS SR's with DLSS SR, DLSS 5
 	// NR's with DLSS 5 NR, the DLAA's with the Picture cleaner or DLSS SR's own DLAA -- and what
-	// EchoFG's pictures stand on where EchoFG may make them (the frame generation but NVIDIA VFG
-	// alone, or with it off the hiccups' made pictures), which MeasureMotion and CadenceTakePicture
+	// EchoFG's and OccFGv2's pictures stand on where they may make them (the frame generation, what
+	// NVIDIA VFG has no time for included, or with it off the hiccups' made pictures), which
+	// MeasureMotion and CadenceTakePicture
 	// hand it; Optical Flow's resolution with any of them, and with NVIDIA VFG, which measures its
 	// own motion at it (CVfgGenerator); Edge Aegis's half resolution with EchoFG's list on an entry
 	// that has Edge Aegis, Camera + raw or EchoStorm's (CFrameMaker::MeasurePair); and nothing else
@@ -2033,7 +2114,7 @@ static int ShowGreying()
 	for (const bool bD3D11 : { false, true }) {
 		for (const int dlss : { 0, 1, 2, 3, 4 }) {   // none, DLSS 5 NR, DLSS SR, DLSS SR with its DLAA, the Picture cleaner
 			for (const bool bAhead : { false, true }) {
-				for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife }) {
+				for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2 }) {
 					for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 						Settings_t sets;
 						sets.bUseD3D11 = bD3D11;
@@ -2063,8 +2144,7 @@ static int ShowGreying()
 						const bool bNR = bD3D11 && dlss == 1;
 						const bool bDlaa = bD3D11 && (dlss == 3 || dlss == 4);
 						const bool bList = bD3D11 && bAhead;
-						const bool bMade = bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_EchoFG || fg == FRAMEGEN_Rife
-							|| (fg == FRAMEGEN_Off && slips == CADENCE_SLIPS_OnCutOrMade));
+						const bool bMade = bList && (fg != FRAMEGEN_Off || slips == CADENCE_SLIPS_OnCutOrMade);
 						const bool bVfg = bList && (fg == FRAMEGEN_Auto || fg == FRAMEGEN_Vfg
 							|| (fg == FRAMEGEN_Off && slips == CADENCE_SLIPS_OnCutOrMade));
 						// Edge Aegis's half resolution: greyed with Auto and plain EchoStorm, live with the two
@@ -2084,7 +2164,7 @@ static int ShowGreying()
 							printf("%-6s %-7s %-6s %-9s %-8s %-6s %-6s %-6s %-8s %-11s %-8s %-6s%s\n", bD3D11 ? "yes" : "no",
 								dlss == 0 ? "none" : dlss == 1 ? "NR" : dlss == 2 ? "SR" : dlss == 3 ? "SR+DLAA" : "cleaner",
 								bAhead ? "on" : "off",
-								fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : "EchoFG",
+								fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : "EchoFG",
 								slips == CADENCE_SLIPS_OnCutOrMade ? "made" : "cut",
 								g.bMotionSR ? "live" : "GREYED", g.bMotionNR ? "live" : "GREYED", g.bMotionDlaa ? "live" : "GREYED",
 								g.bMotionMade ? "live" : "GREYED", g.bMotionResolution ? "live" : "GREYED",
@@ -2805,7 +2885,7 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 			pVR->SetSettings(moved);
 			printf("   %4.1f s  -- DLSS 5 NR working size changed from %d to %d %% --\n", i / 10.0, g_nrScale, g_nrScaleTo);
 		}
-		if ((g_nrScale != DLSSNR_SCALE_DEF || g_nrScaleTo) && i % 10 == 9) {
+		if ((g_nrScale != DLSSNR_SCALE_MAX || g_nrScaleTo) && i % 10 == 9) {
 			const std::wstring working = StepLine(text, L"working");
 			wprintf(L"   %4.1f s  %s%s%s | %s | skipped %s\n", i / 10.0, StepLine(text, L"DLSS 5 NR").c_str(),
 				working.empty() ? L"" : L", at ", working.c_str(), DlssTimes(text).c_str(), StatsLine(text, L"Frames        : ").c_str());
@@ -3084,6 +3164,9 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 			}
 		}
 	}
+	if (g_bClean && !config.iDeblock && !config.iDeband) {
+		result.changeFailures = ChangesUnderAPicture(pMC, pRenderer, pVR, sets);
+	}
 	if (!screenBeforeGrab.empty()) {
 		// The pictures above are the back buffer as it is ("displayedImage"); a player's
 		// "save image" asks IBasicVideo::GetCurrentImage instead, which renders the
@@ -3146,6 +3229,8 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 	pGraph->RemoveFilter(pSource);
 	return result;
 }
+
+#include "parity_suite.inl"
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
@@ -3933,6 +4018,7 @@ int wmain(int argc, wchar_t* argv[])
 	int pageSeconds = 0;
 	std::vector<int> clickControls; // --click N, repeatable: boxes to tick once the page is up
 	const wchar_t* chromaFile = nullptr; // --chroma <file>: the picture to measure on
+	const wchar_t* parityFolder = nullptr; // --parity <folder>: parity_suite.inl, with --chroma's picture
 	const wchar_t* filterFile = nullptr; // --filter <path>: another build of the x64 filter, to compare with
 	SIZE source = { 800, 450 };
 	SIZE window = { 1280, 720 };
@@ -3971,6 +4057,8 @@ int wmain(int argc, wchar_t* argv[])
 			g_typeNits = _wtoi(argv[i + 1]);
 		} else if (!wcscmp(argv[i], L"--click")) {
 			clickControls.push_back(_wtoi(argv[i + 1]));
+		} else if (!wcscmp(argv[i], L"--parity")) {
+			parityFolder = argv[i + 1];
 		} else if (!wcscmp(argv[i], L"--filter")) {
 			filterFile = argv[i + 1];
 		} else if (!wcscmp(argv[i], L"--file")) {
@@ -4186,6 +4274,9 @@ int wmain(int argc, wchar_t* argv[])
 	wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
 	wc.lpszClassName = L"RenderAheadTest";
 	RegisterClassW(&wc);
+	if (parityFolder) {
+		return RunParity(hFilter, parityFolder, only);
+	}
 	RECT rc = { 0, 0, window.cx, window.cy };
 	AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
 	HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"MPC Video Renderer -- render ahead test",
@@ -4309,6 +4400,10 @@ int wmain(int argc, wchar_t* argv[])
 		{ "processor, Super Resolution, deblock 3",     false, false, true, -1, -1,                true,  false, false, false, -1, -1, SUPERRES_1080p, -1, 3, 0 },
 		{ "shaders, deblock SPP 3",                     false, false, true, -1, CHROMA_CatmullRom, false, false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_SPP },
 		{ "processor, deblock SPP 3",                   false, false, true, -1, -1,                true,  false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_SPP },
+		{ "shaders, deblock on the grid 3",             false, false, true, -1, CHROMA_CatmullRom, false, false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_Grid },
+		{ "processor, deblock on the grid 3",           false, false, true, -1, -1,                true,  false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_Grid },
+		{ "shaders, deblock network 3",                 false, false, true, -1, CHROMA_CatmullRom, false, false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_Net },
+		{ "processor, deblock network 3",               false, false, true, -1, -1,                true,  false, false, false, -1, -1, -1, -1, 3, 0, DEBLOCK_Net },
 	};
 	// --afternr: DLSS 5 NR at the source's size, and each of the ways the picture it
 	// leaves can be enlarged. A run where the shaders enlarge, which they have always
@@ -4487,6 +4582,7 @@ int wmain(int argc, wchar_t* argv[])
 			failures++;
 			continue;
 		}
+		failures += r.changeFailures;
 		if (r.bSnapshotChanged) {
 			failures++;
 		}
@@ -4503,7 +4599,7 @@ int wmain(int argc, wchar_t* argv[])
 		// --cadence: who made the hiccups' interpolated frames, VFG and its model or EchoFG, as the
 		// Cadence step says it at the end, and the hiccups counted.
 		if (g_filmCadence >= 0) {
-			for (const wchar_t* who : { L"VFG", L"EchoFG" }) {
+			for (const wchar_t* who : { L"VFG", L"OccFGv2", L"EchoFG" }) {
 				double ms = -1;
 				const std::wstring line = StepLine(r.statsAll, who, &ms);
 				if (!line.empty()) {
@@ -4966,14 +5062,17 @@ int wmain(int argc, wchar_t* argv[])
 
 	// --clean: each path gains with the cleaning, and alike, since the same planes reach
 	// all three; and Super Resolution chosen leaves the picture as it was without it.
-	// SPP, the heavier of the two deblockings, on the shaders' path and the processor's:
-	// it gains there too, and leaves fewer blocks than PP7 at the same level.
+	// The other deblockings, on the shaders' path and the processor's: they gain there too, and
+	// SPP leaves fewer blocks than PP7 at the same level. The two that keep the picture sharp do not
+	// set out to: they are measured on what else they leave (dlssnr_harness --tclean).
 	if (g_bClean && only < 0) {
 		const struct { int off, on; const wchar_t* where; } pairs[] = {
 			{ 1, 2, L"on the planes" }, { 4, 5, L"back into the processor's planes" }, { 6, 7, L"on the planes" },
 		};
-		const struct { int off, on, pp7; const wchar_t* where; } sppPairs[] = {
-			{ 1, 10, 2, L"SPP 3, on the planes" }, { 4, 11, 5, L"SPP 3, back into the processor's planes" },
+		const struct { int off, on, pp7; const wchar_t* where; bool bFewer; } otherPairs[] = {
+			{ 1, 10, 2, L"SPP 3, on the planes", true }, { 4, 11, 5, L"SPP 3, back into the processor's planes", true },
+			{ 1, 12, 2, L"Grid Deblock 3, on the planes", false }, { 4, 13, 5, L"Grid Deblock 3, back into the processor's planes", false },
+			{ 1, 14, 2, L"Neural Deblock 3, on the planes", false }, { 4, 15, 5, L"Neural Deblock 3, back into the processor's planes", false },
 		};
 		printf("the artifact removal, path by path\n");
 		double lo = 1e9, hi = -1e9;
@@ -5016,7 +5115,7 @@ int wmain(int argc, wchar_t* argv[])
 			}
 		}
 		lo = 1e9, hi = -1e9;
-		for (const auto& p : sppPairs) {
+		for (const auto& p : otherPairs) {
 			if (!cleanScores.count(p.off) || !cleanScores.count(p.on) || !cleanScores.count(p.pp7)) {
 				printf("   FAIL: runs %d, %d and %d did not all measure\n", p.off, p.on, p.pp7);
 				failures++;
@@ -5027,24 +5126,25 @@ int wmain(int argc, wchar_t* argv[])
 			const CleanMetrics& c = cleanScores[p.pp7];
 			printf("   %-40s psnr %+.2f dB, block %.3f -> %.3f (PP7 %+.2f dB, %.3f)\n", configs[p.on].name,
 				b.psnr - a.psnr, a.block, b.block, c.psnr - a.psnr, c.block);
-			if (b.block > 0.85 * a.block || b.psnr <= a.psnr) {
-				printf("   FAIL: SPP did not take the blocks out on this path\n");
+			if (b.block > (p.bFewer ? 0.85 : 0.90) * a.block || b.psnr <= a.psnr) {
+				printf("   FAIL: it did not take the blocks out on this path\n");
 				failures++;
 			}
-			if (b.block >= c.block) {
-				printf("   FAIL: SPP left as many blocks as PP7\n");
+			if (p.bFewer && b.block >= c.block) {
+				printf("   FAIL: it left as many blocks as PP7\n");
 				failures++;
 			}
 			if (cleanLines[p.on].find(p.where) == std::wstring::npos) {
 				wprintf(L"   FAIL: the statistics do not say %s\n", p.where);
 				failures++;
 			}
-			lo = std::min(lo, b.block);
-			hi = std::max(hi, b.block);
-		}
-		if (hi > 1.1 * lo) {
-			printf("   FAIL: SPP does not leave the same blocks on both paths (%.3f to %.3f)\n", lo, hi);
-			failures++;
+			// Two paths a method, one after the other.
+			if ((&p - otherPairs) % 2 == 0) {
+				lo = hi = b.block;
+			} else if (std::max(hi, b.block) > 1.1 * std::min(lo, b.block)) {
+				printf("   FAIL: it does not leave the same blocks on both paths (%.3f and %.3f)\n", lo, b.block);
+				failures++;
+			}
 		}
 		printf("\n");
 	}

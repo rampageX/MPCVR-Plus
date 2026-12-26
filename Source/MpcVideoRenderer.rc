@@ -51,7 +51,7 @@ END
 // Dialog
 //
 
-IDD_MAINPROPPAGE DIALOGEX 0, 0, 352, 316
+IDD_MAINPROPPAGE DIALOGEX 0, 0, 352, 278
 STYLE DS_SETFONT | WS_CHILD
 FONT 8, "MS Shell Dlg", 400, 0, 0x0
 BEGIN
@@ -74,19 +74,18 @@ BEGIN
     LTEXT           "Request Super Resolution:",IDC_STATIC7,10,112,90,8
     COMBOBOX        IDC_COMBO8,102,111,62,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "RTX Video HDR",IDC_CHECK19,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,123,66,10
-    GROUPBOX        "Shader video processor",IDC_STATIC,5,139,162,120
-    LTEXT           "Chroma upsampling:",IDC_STATIC40,10,153,72,8
-    COMBOBOX        IDC_COMBO5,83,151,76,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    CONTROL         "Replace VP chroma upsampling",IDC_CHECK27,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,166,150,10
-    LTEXT           "Upscaling:",IDC_STATIC39,10,182,35,8
-    COMBOBOX        IDC_COMBO2,83,180,76,130,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Downscaling:",IDC_STATIC41,10,198,44,8
-    COMBOBOX        IDC_COMBO3,83,196,76,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "Shader video processor",IDC_STATIC,5,139,162,107
+    LTEXT           "Chroma upsampling:",IDC_STATIC,10,153,72,8
+    COMBOBOX        IDC_COMBO5,83,151,76,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Upscaling:",IDC_STATIC,10,169,35,8
+    COMBOBOX        IDC_COMBO2,83,167,76,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Downscaling:",IDC_STATIC,10,185,44,8
+    COMBOBOX        IDC_COMBO3,83,183,76,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Use the ""Upscaling"" method to reducing the frame to 50%",IDC_CHECK6,
-                    "Button",BS_AUTOCHECKBOX | BS_MULTILINE | WS_TABSTOP,10,212,146,15
-    CONTROL         "Use dithering",IDC_CHECK10,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,231,59,10
+                    "Button",BS_AUTOCHECKBOX | BS_MULTILINE | WS_TABSTOP,10,199,146,15
+    CONTROL         "Use dithering",IDC_CHECK10,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,218,59,10
     CONTROL         "Use Blend deinterlacing for YUV 4:2:0",IDC_CHECK17,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,244,139,10
+                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,231,139,10
     GROUPBOX        "HDR",IDC_STATIC,171,35,176,138
     CONTROL         "Prefer Dolby Vision over PQ and HLG",IDC_CHECK18,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,178,47,135,10
     COMBOBOX        IDC_COMBO10,217,58,80,30,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -115,12 +114,7 @@ BEGIN
     CONTROL         "Reinitialize device when changing display",IDC_CHECK16,
                     "Button",BS_AUTOCHECKBOX | WS_TABSTOP,178,230,151,10
     PUSHBUTTON      "Default",IDC_BUTTON1,305,243,37,14
-    CONTROL         "Render ahead to keep audio sync",IDC_CHECK26,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,178,260,124,10
-    LTEXT           "Sharpening:",IDC_STATIC_SHARPEN,178,276,40,8
-    COMBOBOX        IDC_SHARPEN,221,274,121,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "Intensity:",IDC_STATIC_SHARPEN_LEVEL,178,291,33,8
-    CONTROL         "",IDC_SHARPEN_LEVEL,"msctls_trackbar32",WS_TABSTOP | 0x400,215,289,127,12
-    EDITTEXT        IDC_EDIT2,76,302,266,12,ES_READONLY | NOT WS_BORDER,WS_EX_RIGHT
+    EDITTEXT        IDC_EDIT2,76,262,266,12,ES_READONLY | NOT WS_BORDER,WS_EX_RIGHT
 END
 
 IDD_INFOPROPPAGE DIALOGEX 0, 0, 318, 153
@@ -379,7 +373,7 @@ BEGIN
     COMBOBOX        IDC_MOTION_NR,316,78,130,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "For DLAA",IDC_STATIC_MOTION_DLAA,242,98,70,8
     COMBOBOX        IDC_MOTION_DLAA,316,96,130,60,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "For EchoFG",IDC_STATIC_MOTION_MADE,242,116,70,8
+    LTEXT           "EchoFG, OccFGv2",IDC_STATIC_MOTION_MADE,242,116,70,8
     COMBOBOX        IDC_MOTION_MADE,316,114,130,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Edge Aegis at half resolution on 4K sources",IDC_MOTION_EDGE_AEGIS_HALF,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,242,132,204,10
     LTEXT           "One NVIDIA Optical Flow measurement a picture, before anything enlarges it, for every step; NVIDIA VFG and EchoStorm measure their own.",IDC_STATIC_MOTION_NOTE,242,146,204,24
@@ -400,7 +394,7 @@ BEGIN
     CONTROL         "Render ahead: a refresh chosen for each picture",IDC_CHECK26,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,14,106,208,10
     GROUPBOX        "Frame pacing workarounds",IDC_GROUP_WORKAROUNDS,20,120,202,49
     CONTROL         "Hide the cadence hiccup at a scene change",IDC_CADENCE_CUT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,27,132,192,10
-    CONTROL         "Otherwise, an interpolated frame (VFG, else EchoFG)",IDC_CADENCE_MADE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,37,144,182,10
+    CONTROL         "Otherwise, an interpolated frame (VFG, else OccFGv2)",IDC_CADENCE_MADE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,37,144,184,10
     CONTROL         "Windows 23Hz stutter: rebuild the swap chain",IDC_SWAPCHAIN_RENEW,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,27,156,192,10
     GROUPBOX        "Statistics",IDC_STATIC_HEAD_STATS,235,16,218,54
     CONTROL         "Show statistics",IDC_CHECK2,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,242,30,204,10
@@ -493,6 +487,22 @@ END
 
 /////////////////////////////////////////////////////////////////////////////
 //
+// AFX_DIALOG_LAYOUT
+//
+
+IDD_MAINPROPPAGE AFX_DIALOG_LAYOUT
+BEGIN
+    0
+END
+
+IDD_INFOPROPPAGE AFX_DIALOG_LAYOUT
+BEGIN
+    0
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
 // DESIGNINFO
 //
 
@@ -509,7 +519,7 @@ BEGIN
         VERTGUIDE, 178
         VERTGUIDE, 342
         TOPMARGIN, 4
-        BOTTOMMARGIN, 273
+        BOTTOMMARGIN, 260
     END
 
     IDD_INFOPROPPAGE, DIALOG

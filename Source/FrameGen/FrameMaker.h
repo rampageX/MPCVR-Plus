@@ -60,6 +60,11 @@
 // Direct3D 12 queue of its own, it is asked for the pictures of an interval as soon as the pair is
 // there (RifePair, RifeAsk), and each is taken when its refresh comes only if it is done (TakeRife);
 // EchoFG makes the others, and everything else -- the hiccups, the budget, MadeMs -- is EchoFG's.
+//
+// OccFGv2 is EchoFG with passes of the filter's own round its synthesis (CEchoSynth11::SetJudged):
+// the same object, the same motion and the same times, which are then its own. What is said of
+// EchoFG here holds for it. Asked for, or standing in for VFG (SetGenerator's bOccFGv2), it steps
+// down to EchoFG where the GPU has no time for those passes (StepDownOcc).
 
 class CFrameMaker
 {
@@ -68,7 +73,7 @@ public:
 	static constexpr float kWhiteNits = 203.0f;   // the SDR white an HDR picture is compared and made under
 	// StageMerged: the stage's two fields made one here, and Edge Aegis on it.
 	enum class Motion { None, Stage, OpticalFlow, EchoStorm, Vfg, StageMerged };
-	enum class Generator { EchoFG, Vfg, Rife };
+	enum class Generator { EchoFG, Vfg, Rife, OccFGv2 };
 	// What EchoFG's pictures stand on (Settings_t::iMotionMade): Optical Flow as it comes, where
 	// it runs, EchoStorm's estimate where not; Optical Flow cleaned as DLSS SR has it; EchoStorm's
 	// estimate always; or Merged, Optical Flow cleaned with the camera model and given its raw vector
@@ -84,6 +89,7 @@ public:
 	// motion, was told the same.
 	void SetMotion(Source source, const CMotionStage::FlowSettings& pairFlow, UINT echoScale = 0);
 	Source MotionSource() const { return m_source; }
+	uint32_t SynthCells() const { return m_Synth.AnalysisScale(); }   // EchoFG's, pixels
 	// Edge Aegis (CEdgeAegis) on EchoStorm's vectors, where EchoStorm is the source asked for: the
 	// pair measured backward as well, and the forward vectors refined and filled against it; with
 	// bHalf, at half resolution on pictures more than 2560 wide, there and on Source::Merged's
@@ -97,17 +103,28 @@ public:
 
 	// Which makes the pictures, and with VFG which of its models (CVfgGenerator::Mode): VFG is
 	// loaded at the next Prepare, and EchoFG makes them until it is ready, and for good where it
-	// cannot be (VfgStatus says why). Asked again, it takes back the model asked for after a
-	// step down.
-	void SetGenerator(Generator generator, unsigned vfgMode);
+	// cannot be (VfgStatus says why). bOccFGv2: OccFGv2 makes them in EchoFG's place. Asked again,
+	// it takes back the model asked for after a step down, and OccFGv2.
+	void SetGenerator(Generator generator, unsigned vfgMode, bool bOccFGv2 = false);
 	Generator Wanted() const { return m_wanted; }
 	// The lines VFG measures its motion on, 0 for its own: its model is loaded again for others,
 	// as another model is.
 	void SetVfgFlow(UINT lines);
 	// One step cheaper, when the GPU has no room for what is made: VFG's model one lower, high
-	// to medium to low, then EchoFG. False when nothing is cheaper. Not while a picture made is
-	// yet to be composed: EchoFG's turn lets go of VFG's.
+	// to medium to low, then OccFGv2 where that was asked for in its place, else EchoFG. False when
+	// nothing is cheaper. Not while a picture made is yet to be composed: EchoFG's turn lets go of
+	// VFG's.
 	bool StepDown();
+	// OccFGv2 to EchoFG, which takes half the time and less, until the pictures' size changes
+	// (Take). False where EchoFG it is already.
+	bool StepDownOcc();
+	// Who makes the pictures that are neither VFG's nor RIFE's: OccFGv2, or EchoFG.
+	bool MakesOcc() const { return m_bOcc; }
+	const wchar_t* OwnName() const { return m_bOcc ? L"OccFGv2" : L"EchoFG"; }
+	// EchoFG makes them because the GPU had no time for OccFGv2.
+	bool SteppedOffOcc() const { return m_bOccWanted && !m_bOcc; }
+	// What EchoFG takes forgotten: a picture is made and timed again before one is wanted.
+	void TimeEchoAgain();
 	unsigned VfgMode() const { return m_vfgMode; }
 	// EchoFG makes the pictures because VFG's low model had no time either.
 	bool SteppedOffVfg() const { return m_bSteppedOffVfg; }
@@ -150,7 +167,8 @@ public:
 	uint64_t RifeFrames() const { return m_rifeFrames; }
 	uint64_t RifeAsked() const { return m_rifeAsked; }
 	uint64_t RifeTaken() const { return m_rifeTaken; }
-	void Release();
+	void Release(bool bWait = true);        // false: RIFE's session, if it is being made, is let go of by Reap
+	void Reap() { if (!m_rifeStopping.empty()) ReapRife(false); }
 	// The next picture follows nothing: a seek, another place, the slips back after a while.
 	void Reset();
 
@@ -158,8 +176,6 @@ public:
 	// it: the newer of the two pictures are made between. Another size or format starts over,
 	// with nothing before it (bStartedOver). False when the copies could not be made.
 	bool Take(ID3D11Device* pDevice, ID3D11DeviceContext* pContext, ID3D11Texture2D* pBackBuffer, const CRect& rect, bool& bStartedOver);
-	bool HaveLast() const { return m_bHaveLast; }
-	bool HaveBefore() const { return m_bHaveBefore; }
 	bool HavePair() const { return m_bHaveLast && m_bHaveBefore; }
 	ID3D11ShaderResourceView* Last() const { return m_pictures[m_last].pShaderResource; }
 	ID3D11ShaderResourceView* Before() const { return m_pictures[1 - m_last].pShaderResource; }
@@ -169,6 +185,10 @@ public:
 	const CRect& Rect() const { return m_rect; }
 	UINT Width() const { return (UINT)m_rect.Width(); }
 	UINT Height() const { return (UINT)m_rect.Height(); }
+	// The size EchoFG wants its vectors at: a vector a cell, which is all it makes of a field at
+	// the pictures' size. Edge Aegis checks them a pixel at a time and wants that size (Merged).
+	UINT MotionWidth() const { return m_source == Source::Merged || !m_Synth.CellsWide() ? Width() : m_Synth.CellsWide(); }
+	UINT MotionHeight() const { return m_source == Source::Merged || !m_Synth.CellsHigh() ? Height() : m_Synth.CellsHigh(); }
 
 	// What making takes, made while the film plays: creating it takes longer than the refresh
 	// a made picture is for. False when this device cannot (feature level 11_0, memory), and
@@ -180,19 +200,26 @@ public:
 	std::wstring Status() const;
 
 	// The picture at t between Before (0) and Last (1) into Made(index). pMotion: the motion
-	// from Last to Before at the pictures' size (RG16F, pixels, current -> previous) when the
+	// from Last to Before at the pictures' size or at MotionWidth x MotionHeight (RG16F, in
+	// its own pixels, current -> previous) when the
 	// caller has it; null, it is measured here on the pair, once. encoding: 0 SDR, 2 PQ.
 	// bTime: the GPU time of it measured, when no measurement is waiting to be read.
 	// With Source::Merged, pMotion is the camera field and pRaw the raw one, made one here once
 	// a pair, pBackward (Last's pixels from Before's) checking it where given; without pRaw,
-	// pMotion is taken as it is. bEchoFG: EchoFG's even where VFG makes the pictures, for a
-	// hiccup VFG has no time for (EchoMs). motionName: the caller's name for what pMotion holds,
+	// pMotion is taken as it is. OccFGv2 begins the picture before's own vectors from pBackward too.
+	// bEchoFG: EchoFG's even where VFG makes the pictures, for a hiccup VFG has no time for
+	// (EchoMs). motionName: the caller's name for what pMotion holds,
 	// the same while it holds the same vectors and never again after: EchoFG then keeps the
 	// pair's passes from one picture of the pair to the next (CEchoSynth11::Make's pairKey),
 	// as it does on the motion measured or made one here. 0: pMotion is analysed every picture.
 	bool Make(ID3D11DeviceContext* pContext, float t, int index, ID3D11ShaderResourceView* pMotion, UINT encoding, bool bTime,
 		ID3D11ShaderResourceView* pRaw = nullptr, ID3D11ShaderResourceView* pBackward = nullptr, bool bEchoFG = false,
 		uint64_t motionName = 0);
+	// The pair's own work, for all the pictures EchoFG makes of it, asked for ahead of the first: its
+	// motion, and what EchoFG analyses of the pair. The same arguments as Make's, which finds it
+	// done; timed apart (PairMs).
+	bool PreparePair(ID3D11DeviceContext* pContext, ID3D11ShaderResourceView* pMotion, UINT encoding,
+		ID3D11ShaderResourceView* pRaw, ID3D11ShaderResourceView* pBackward, uint64_t motionName);
 	Tex2D_t& Made(int index) { return m_rifeMade[index] ? *m_rifeMade[index] : m_madeByVfg[index] ? m_vfgOut[index] : m_made[index]; }
 	Motion LastMotion() const { return m_motion; }
 
@@ -214,6 +241,8 @@ public:
 	// the first picture made of a pair has (-1 where the motion is not measured here: the stage's,
 	// VFG's own), and the picture made from it.
 	double PairMotionMs() const;
+	// The pair's work when it is asked for ahead (PreparePair), its motion in it; 0, never yet.
+	double PairMs() const { return std::max(Median(Part::All, m_pairTimes, false), 0.0); }
 	double SynthMs() const;
 	int TimedCount() const { return Times().count; }
 	bool TimingPending() const { return m_bTimingPending || m_bVfgTimed; }
@@ -228,8 +257,17 @@ public:
 
 private:
 	bool EnsurePairMotion(ID3D11DeviceContext* pContext);
+	bool EnsureSynth();
+	void SetOcc(bool bOcc);
 	bool MeasurePair(ID3D11DeviceContext* pContext, UINT encoding);
+	// The motion the pair's pictures stand on, measured or made one here where it has to be, and
+	// EchoFG's name for the pair with it (pairKey).
+	bool MotionMeasuredHere() const { return m_motion == Motion::OpticalFlow || m_motion == Motion::EchoStorm || m_motion == Motion::StageMerged; }
+	struct PairWork { ID3D11ShaderResourceView* pMotion = nullptr; uint64_t key = 0; bool bMeasured = false; ID3D11ShaderResourceView* pBackward = nullptr; };
+	PairWork PairFor(ID3D11DeviceContext* pContext, ID3D11ShaderResourceView* pMotion, UINT encoding,
+		ID3D11ShaderResourceView* pRaw, ID3D11ShaderResourceView* pBackward, uint64_t motionName);
 	void ForgetMotionTimes();
+	void ReleaseUnusedMotion();
 	void StartVfg();
 	void StopVfgModel();
 	void StopVfg();
@@ -245,6 +283,8 @@ private:
 	unsigned m_vfgAsked = CVfgGenerator::Medium;   // the model the settings ask for
 	unsigned m_vfgMode = CVfgGenerator::Medium;    // the one loaded, lower after a step down
 	bool m_bSteppedOffVfg = false;
+	bool m_bOccWanted = false;           // OccFGv2 in EchoFG's place, and whether it is now (StepDownOcc)
+	bool m_bOcc = false;
 	UINT m_vfgFlow = 0;
 	CVfgGenerator m_Vfg;
 	std::thread m_vfgThread;
@@ -298,6 +338,7 @@ private:
 	Source m_source = Source::OpticalFlow;
 	CMotionStage::FlowSettings m_pairFlow;
 	UINT m_echoScale = 0;
+	bool m_bMotionSet = false;   // since EchoFG's cells were last chosen (EnsureSynth)
 	bool m_bReady = false;
 	bool m_bFailed = false;
 	Motion m_motion = Motion::None;      // what the last picture made stood on
@@ -316,6 +357,10 @@ private:
 	CComPtr<ID3D11Query> m_pTimingPair;  // between the motion measured on the pair and the picture
 	bool m_bTimingPending = false;
 	bool m_bTimedPair = false;           // the picture timed measured the pair's motion
+	CComPtr<ID3D11Query> m_pPairTiming[3];   // PreparePair's, and between its two parts
+	CComPtr<ID3D11Query> m_pPairTimingMid;
+	bool m_bPairTimingPending = false;
+	bool m_bPairTimedMotion = false;
 	// The last times of one generator.
 	struct MadeTimes {
 		static constexpr int kMost = 9;
@@ -327,11 +372,12 @@ private:
 		void Clear() { count = next = 0; }
 	};
 	static constexpr int kEchoTimes = 5;
-	MadeTimes m_echoTimes, m_vfgTimes;
+	MadeTimes m_echoTimes, m_vfgTimes, m_pairTimes;
 	const MadeTimes& Times() const { return MakesVfg() ? m_vfgTimes : m_echoTimes; }
 	enum class Part { All, Motion, Synthesis };
 	// A part of VFG's or EchoFG's last times, each brought to the GPU's pace now; -1 with none.
-	double Median(Part part, bool bVfg) const;
+	double Median(Part part, bool bVfg) const { return Median(part, bVfg ? m_vfgTimes : m_echoTimes, bVfg); }
+	double Median(Part part, const MadeTimes& times, bool bVfg) const;
 	double MadeMsOf(bool bVfg) const;
 	CComPtr<ID3D11Query> m_pProbe[3];    // disjoint, before the copy, after the cut test
 	bool m_bProbePending = false;

@@ -159,7 +159,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		Step(L"Logo", m_bLogoActive ? m_Logo.Status() : m_strLogoWhyNot, bWorks ? Ms(CGpuStageTimes::Logo) : -1.0);
 	}
 	if (m_iDeblock != DEBLOCK_Off || m_bDeband) {
-		Step(L"Artifacts", m_strCleanStatus, Sum(Ms(CGpuStageTimes::Deblock), Ms(CGpuStageTimes::Deband)));
+		Step(L"Artifacts", m_strCleanStatus + GridText(), Sum(Ms(CGpuStageTimes::Deblock), Ms(CGpuStageTimes::Deband)));
 	}
 
 	// The chroma rebuilt by the shaders and handed to the processor in 4:4:4, as the
@@ -187,7 +187,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			// deinterlaces NV12 alone (ChromaToShaders); or the pass written for this
 			// source and method did not compile; or a format it does not take.
 			text += !m_bVPReplaceChroma ? L", converts chroma"
-				: (m_bInterlaced && m_bInterlacedSeen) ? L", converts chroma (interlaced pictures)"
+				: InterlacedForReal() ? L", converts chroma (interlaced pictures)"
 				: m_bChromaPassFailed ? L", converts chroma (its 4:4:4 pass did not compile)"
 				: L", converts chroma (not replaced in this format)";
 		}
@@ -276,11 +276,14 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			m_DlssParams.fLocalStructure, m_DlssParams.fSkinStructure,
 			m_DlssParams.bUseAutoMask ? L" auto" : L"", bAfterUpscale ? L", after upscaling" : L""),
 			m_DlssNRTimes.Mean());
+		const bool bNRAuto = m_iDlssNRWorkingScale == DLSSNR_SCALE_AUTO;
 		if (m_DlssCompose.IsCreated()) {
 			// The reduction and the composition at a working size below the picture's.
-			SubStep(L"working", std::format(L"{} % ({}x{}), reduced and carried back", m_iDlssNRWorkingScale,
+			SubStep(L"working", std::format(L"{}{} % ({}x{}), reduced and carried back", bNRAuto ? L"Auto: " : L"", NRWorkingScale(),
 				m_DlssCompose.WorkWidth(), m_DlssCompose.WorkHeight()),
 				Sum(Ms(CGpuStageTimes::NRReduce), Ms(CGpuStageTimes::NRCompose)));
+		} else if (bNRAuto) {
+			SubStep(L"working", m_bDlssRenderAhead ? L"Auto: 100 %" : L"Auto: 100 % (render ahead is off)", -1);
 		}
 		if (m_iDlssNRStabilizer > 0) {
 			SubStep(L"stabilizer", std::format(L"{}, {}{}", m_iDlssNRStabilizer,
@@ -458,7 +461,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			Add(std::format(L"shaders[{}]", m_pPostScaleShaders.size()));
 		}
 		if (m_bDitherUsed) {
-			Add(L"dither");
+			Add(m_bDitherWithResize ? L"dither, put on by the scaling" : L"dither");
 		}
 		if (!text.empty()) {
 			Step(L"Finish", text, Ms(CGpuStageTimes::Finish));
@@ -486,9 +489,9 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 				text = std::format(L"interpolated frame {}x{}, not in the total", m_FrameMaker.Width(), m_FrameMaker.Height());
 				ms = m_FrameMaker.SynthMs();
 			}
-			// Asked for VFG: its model, and the one asked for where that is too slow here (EchoFG
-			// makes a hiccup VFG has no time for); EchoFG until the model is loaded, and for good
-			// where it cannot be or the low model is too slow too.
+			// Asked for VFG: its model, and the one asked for where that is too slow here (OccFGv2
+			// makes a hiccup VFG has no time for); OccFGv2 until the model is loaded, and for good
+			// where it cannot be or the low model is too slow too; EchoFG where OccFGv2 is as well.
 			const bool bVfg = m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && m_FrameMaker.VfgReady();
 			if (bVfg) {
 				text = m_FrameMaker.VfgStatus() + L", " + text;
@@ -498,7 +501,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			} else if (m_FrameMaker.SteppedOffVfg()) {
 				text += L"; VFG's low model is too slow here";
 			}
-			Line(bVfg ? L"    VFG" : L"    EchoFG", text, ms, false);
+			if (!bVfg && m_FrameMaker.SteppedOffOcc()) {
+				text += L"; OccFGv2 has no time here";
+			}
+			Line(bVfg ? std::wstring(L"    VFG") : std::format(L"    {}", m_FrameMaker.OwnName()), text, ms, false);
 		}
 	}
 
@@ -513,8 +519,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		} else if (bRife && m_FrameMaker.RifeReady()) {
 			who = L"RIFE, else EchoFG";
 		} else {
-			who = L"EchoFG";
-			if (bRife) {
+			who = m_FrameMaker.OwnName();
+			if (m_FrameMaker.SteppedOffOcc()) {
+				who += L" (OccFGv2 has no time here)";
+			} else if (bRife) {
 				const std::wstring why = m_FrameMaker.RifeStatus();
 				who += std::format(L" (RIFE {})", why.empty() ? std::wstring(L"not started") : why);
 			} else if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg) {
@@ -567,9 +575,12 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		const int every = FgEvery();
 		const double made = every > 0 && m_dRefreshPeriodMs > 0 && frameMs > 0 ? frameMs / (m_dRefreshPeriodMs * every) - 1.0 : 0.0;
 		if (made > 0.0 && m_FrameMaker.TimedCount() > 0) {
+			// And what EchoFG analyses of a pair once for all its pictures (CFrameMaker::PreparePair).
 			const double madeMs = m_FrameMaker.SynthMs();
-			Line(L"  Total", std::format(L"{:.1f} drawn + {:.1f} x {:.1f} made, for a frame of {:.1f} ms", total, made, madeMs, frameMs),
-				total + made * madeMs, false);
+			const double pairMs = m_FrameMaker.MakesVfg() ? 0.0 : std::max(m_FrameMaker.PairMs() - std::max(m_FrameMaker.PairMotionMs(), 0.0), 0.0);
+			Line(L"  Total", std::format(L"{:.1f} drawn{} + {:.1f} x {:.1f} made, for a frame of {:.1f} ms", total,
+				pairMs >= 0.05 ? std::format(L" + {:.1f} the pair", pairMs) : std::wstring(), made, madeMs, frameMs),
+				total + pairMs + made * madeMs, false);
 		} else {
 			Line(L"  Total", frameMs > 0 ? std::format(L"for a frame of {:.1f} ms", frameMs) : std::wstring(), total, false);
 		}
@@ -835,7 +846,9 @@ void CDX11VideoProcessor::DrawNotice(ID3D11Texture2D* pRenderTarget)
 		const RECT box = { x, y, x + text.cx + 2 * pad, y + text.cy + 2 * pad };
 		m_NoticeBackground.Set(box, rtSize, D3DCOLOR_ARGB(170, 0, 0, 0));
 		m_NoticeBackground.Draw(pRenderTargetView, rtSize);
-		m_FontNotice.Draw2DText(pRenderTargetView, rtSize, (float)(x + pad), (float)(y + pad), D3DCOLOR_XRGB(255, 255, 255), m_strNotice.c_str());
+		// The statistics' white, which is the subtitles' brightness in PQ: full white there is
+		// 10 000 nits.
+		m_FontNotice.Draw2DText(pRenderTargetView, rtSize, (float)(x + pad), (float)(y + pad), m_dwStatsTextColor, m_strNotice.c_str());
 		pRenderTargetView->Release();
 	}
 }

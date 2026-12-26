@@ -23,11 +23,252 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <mutex>
 #include "DlssTiming.h"
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002 // Windows 10 1803; the SDK hides it below that target
 #endif
+
+// CNRWorkingSize
+
+namespace {
+
+// What the process keeps from one film to the next, and from one renderer to another.
+struct NRKnown {
+	std::mutex lock;
+	double msPerMPixel = 0, othersMs = 0;
+	UINT w = 0, h = 0;
+	double frameMs = 0;
+	int percent = 0;
+};
+NRKnown s_nrKnown;
+
+// Negative where there is none.
+double MedianOf(std::vector<double> values)
+{
+	if (values.empty()) {
+		return -1.0;
+	}
+	std::sort(values.begin(), values.end());
+	return values[(values.size() - 1) / 2];
+}
+
+// Two frames' lasting the same: 23.976 and 24 fps are.
+bool SameFrame(const double a, const double b)
+{
+	return std::abs(a - b) <= 0.02 * std::max(a, b);
+}
+
+double MPixels(const UINT w, const UINT h, const int percent)
+{
+	return (double)w * h * percent * percent / 1e10;
+}
+
+} // namespace
+
+int CNRWorkingSize::Fit(const double msPerMPixel, const double othersMs, const double frameMs, const UINT w, const UINT h)
+{
+	const double room = kShare * frameMs - othersMs, whole = msPerMPixel * MPixels(w, h, 100);
+	if (whole <= 0) {
+		return kMax;
+	}
+	const int percent = (int)std::floor(100.0 * std::sqrt(std::max(room, 0.0) / whole) / kStep + 1e-6) * kStep;
+	return std::clamp(percent, kMin, kMax);
+}
+
+void CNRWorkingSize::Forget()
+{
+	const std::lock_guard hold(s_nrKnown.lock);
+	s_nrKnown.msPerMPixel = s_nrKnown.othersMs = s_nrKnown.frameMs = 0;
+	s_nrKnown.w = s_nrKnown.h = 0;
+	s_nrKnown.percent = 0;
+}
+
+void CNRWorkingSize::Begin(const bool bRaise)
+{
+	m_bSettled = m_frameMs <= 0;
+	m_bRaise = bRaise;
+	m_changes = 0;
+	m_looks = 0;
+	m_skip = kSkip;
+	Look();
+}
+
+void CNRWorkingSize::Look()
+{
+	m_count = 0;
+	m_span.clear();
+	m_network.clear();
+}
+
+void CNRWorkingSize::Keep() const
+{
+	const std::lock_guard hold(s_nrKnown.lock);
+	s_nrKnown.w = m_w;
+	s_nrKnown.h = m_h;
+	s_nrKnown.frameMs = m_frameMs;
+	s_nrKnown.percent = m_percent;
+}
+
+bool CNRWorkingSize::SetFilm(const UINT w, const UINT h, const double frameMs, const bool bPicture)
+{
+	if (w == m_w && h == m_h && (frameMs > 0) == (m_frameMs > 0)
+			&& (SameFrame(frameMs, m_frameMs) || (m_bPicture && frameMs > m_frameMs))) {
+		m_bPicture = m_bPicture || (bPicture && SameFrame(frameMs, m_frameMs));
+		return false;
+	}
+	m_w = w;
+	m_h = h;
+	m_frameMs = frameMs;
+	m_bPicture = bPicture;
+	const int before = m_percent;
+	m_percent = kMax;
+	if (frameMs > 0) {
+		const std::lock_guard hold(s_nrKnown.lock);
+		if (s_nrKnown.percent && s_nrKnown.w == w && s_nrKnown.h == h && SameFrame(s_nrKnown.frameMs, frameMs)) {
+			m_percent = s_nrKnown.percent;
+		} else if (s_nrKnown.msPerMPixel > 0) {
+			m_percent = Fit(s_nrKnown.msPerMPixel, s_nrKnown.othersMs, frameMs, w, h);
+		}
+	}
+	Begin(true);
+	return m_percent != before;
+}
+
+void CNRWorkingSize::Again()
+{
+	m_bPicture = false;   // the fields may have gone for good
+	Begin(true);
+}
+
+bool CNRWorkingSize::Add(const double spanMs, const double networkMs, const double madeMs, const unsigned lost)
+{
+	if (m_bSettled || !m_w || !m_h) {
+		return false;
+	}
+	if (m_skip > 0) {
+		m_skip--;
+		m_lostBefore = lost;
+		return false;
+	}
+	if (lost < m_lostBefore) {
+		m_lostBefore = lost;   // counted from nought again, after a seek
+		Look();
+	}
+	if (spanMs > 0) {
+		m_span.push_back(spanMs);
+	}
+	if (networkMs > 0) {
+		m_network.push_back(networkMs);
+	}
+	if (++m_count < (m_looks ? kWatch : kFirst)) {
+		return false;
+	}
+
+	const unsigned gone = lost - m_lostBefore;
+	const bool bLoses = gone >= 2 && gone * kLostIn > m_count + gone;
+	const double network = MedianOf(m_network), span = MedianOf(m_span);
+	int want = m_percent;
+	if (network > 0 && span > 0) {
+		const double rate = network / MPixels(m_w, m_h, m_percent);
+		const double others = std::max(span - network, 0.0) + kLeadMs + std::max(madeMs, 0.0);
+		const int fit = Fit(rate, others, m_frameMs, m_w, m_h);
+		if (bLoses) {
+			want = std::min(fit, m_percent - kStep);
+			const std::lock_guard hold(s_nrKnown.lock);   // at its full clock: what it takes is known
+			s_nrKnown.msPerMPixel = rate;
+			s_nrKnown.othersMs = others;
+		} else if (m_bRaise && fit >= m_percent + kRaise) {
+			want = fit;
+		}
+	} else if (bLoses) {
+		want = m_percent - 2 * kStep;   // nothing timed here: by what is lost alone
+	}
+	want = std::clamp(want, kMin, kMax);
+	const bool bChange = want != m_percent && m_changes < kChanges;
+	m_bRaise = false;
+	m_lostBefore = lost;
+	Look();
+	if (bChange) {
+		m_percent = want;
+		m_changes++;
+		m_looks = 0;
+		m_skip = kSkip;
+	} else if (++m_looks > kWatches) {
+		m_bSettled = true;
+	}
+	Keep();
+	return bChange;
+}
+
+// CGpuSpan
+
+void CGpuSpan::Begin(ID3D11Device* pDevice, ID3D11DeviceContext* pContext)
+{
+	Set& set = m_sets[m_next];
+	if (m_open >= 0 || set.bPending) {
+		return;
+	}
+	if (!set.pLast) {
+		D3D11_QUERY_DESC desc = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 };
+		pDevice->CreateQuery(&desc, &set.pDisjoint);
+		desc.Query = D3D11_QUERY_TIMESTAMP;
+		pDevice->CreateQuery(&desc, &set.pFirst);
+		pDevice->CreateQuery(&desc, &set.pLast);
+	}
+	if (!set.pDisjoint || !set.pFirst || !set.pLast) {
+		return;
+	}
+	pContext->Begin(set.pDisjoint);
+	pContext->End(set.pFirst);
+	m_open = m_next;
+}
+
+void CGpuSpan::End(ID3D11DeviceContext* pContext)
+{
+	if (m_open < 0) {
+		return;
+	}
+	Set& set = m_sets[m_open];
+	pContext->End(set.pLast);
+	pContext->End(set.pDisjoint);
+	set.bPending = true;
+	m_next = (m_open + 1) % kSets;
+	m_open = -1;
+}
+
+double CGpuSpan::Read(ID3D11DeviceContext* pContext)
+{
+	double ms = -1.0;
+	for (int i = 0; i < kSets; i++) {
+		Set& set = m_sets[(m_next + i) % kSets];   // the oldest first
+		if (!set.bPending) {
+			continue;
+		}
+		D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
+		UINT64 first = 0, last = 0;
+		if (pContext->GetData(set.pDisjoint, &disjoint, sizeof(disjoint), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK
+				|| pContext->GetData(set.pFirst, &first, sizeof(first), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK
+				|| pContext->GetData(set.pLast, &last, sizeof(last), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) {
+			break;
+		}
+		set.bPending = false;
+		if (!disjoint.Disjoint && disjoint.Frequency && last >= first) {
+			ms = (double)(last - first) * 1000.0 / (double)disjoint.Frequency;
+		}
+	}
+	return ms;
+}
+
+void CGpuSpan::Release()
+{
+	for (Set& set : m_sets) {
+		set = {};
+	}
+	m_open = -1;
+	m_next = 0;
+}
 
 // CRollingMs
 
@@ -104,24 +345,41 @@ CPreciseSleep::~CPreciseSleep()
 	}
 }
 
+// The timer set to go off in so long; false where Windows has none so fine.
+bool CPreciseSleep::Set(double ms)
+{
+	if (!m_bTried) {
+		m_bTried = true;
+		m_hTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	}
+	LARGE_INTEGER due;
+	due.QuadPart = -std::max<LONGLONG>(1, (LONGLONG)(ms * 10000.0)); // relative, in 100 ns
+	return m_hTimer && SetWaitableTimer(m_hTimer, &due, 0, nullptr, nullptr, FALSE);
+}
+
 void CPreciseSleep::Sleep(double ms)
 {
 	if (ms <= 0) {
 		return;
 	}
-	if (!m_bTried) {
-		m_bTried = true;
-		m_hTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	if (Set(ms)) {
+		WaitForSingleObject(m_hTimer, INFINITE);
+	} else {
+		::Sleep((DWORD)std::max(1.0, ms + 0.5));
 	}
-	if (m_hTimer) {
-		LARGE_INTEGER due;
-		due.QuadPart = -std::max<LONGLONG>(1, (LONGLONG)(ms * 10000.0)); // relative, in 100 ns
-		if (SetWaitableTimer(m_hTimer, &due, 0, nullptr, nullptr, FALSE)) {
-			WaitForSingleObject(m_hTimer, INFINITE);
-			return;
-		}
+}
+
+void CPreciseSleep::SleepOr(double ms, HANDLE hEvent)
+{
+	if (ms <= 0) {
+		return;
 	}
-	::Sleep((DWORD)std::max(1.0, ms + 0.5));
+	if (Set(ms)) {
+		const HANDLE handles[2] = { hEvent, m_hTimer };
+		WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+	} else {
+		WaitForSingleObject(hEvent, (DWORD)std::max(1.0, ms + 0.5));
+	}
 }
 
 // CPresentSchedule
@@ -162,6 +420,14 @@ void CPresentSchedule::Flush()
 	m_bFgOnTime = false;
 	m_fgWaits = 0;
 	m_fgSeenFrom = m_lastPresentId + 1;
+	UnjudgePending();
+}
+
+void CPresentSchedule::UnjudgePending()
+{
+	for (int i = 0; i < m_nPending; i++) {
+		m_pending[i].bReplaceable = false;
+	}
 }
 
 void CPresentSchedule::SetFrameGeneration(const int every)
@@ -430,7 +696,7 @@ bool CPresentSchedule::Ready(long long tickNow) const
 	return m_bClock && m_period > 0 && tickNow - m_anchorTick < (long long)(2000.0 * TicksPerMs());
 }
 
-int CPresentSchedule::Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& stats, double nominalPeriodMs)
+int CPresentSchedule::Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& stats, double nominalPeriodMs, long long tickNow)
 {
 	if (!stats.SyncQPCTime.QuadPart || nominalPeriodMs <= 0) {
 		return 0;
@@ -553,6 +819,14 @@ int CPresentSchedule::Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& st
 
 	// Which Present reached the screen, and on which refresh: not from a count in doubt.
 	const long long shownOn = m_anchorIndex + (int)(stats.PresentRefreshCount - stats.SyncRefreshCount);
+	// A picture whose refresh has come while DXGI still names the one before it has missed it. By the
+	// time it is asked, and not by the refresh it names: nothing new on the screen, it says nothing
+	// new, its count of the refreshes included.
+	const long long tickAsked = tickNow ? tickNow - (long long)(kSeenAfterMs * TicksPerMs()) : RefreshTime(m_anchorIndex);
+	for (int i = 0; i < m_nPending && bShownSure; i++) {
+		Pending& p = m_pending[i];
+		p.bMissed |= (int)(p.id - stats.PresentCount) > 0 && tickAsked >= RefreshTime(p.refresh);
+	}
 	for (int i = 0; i < m_nPending && bShownSure; i++) {
 		if (m_pending[i].id != stats.PresentCount) {
 			continue;
@@ -563,6 +837,17 @@ int CPresentSchedule::Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& st
 		if (shown.bFrame && shown.bCounted && shownOn > shown.refresh) {
 			for (int k = 0; k < i; k++) {
 				m_late += m_pending[k].bFrame && m_pending[k].bCounted ? 1 : 0;
+			}
+		}
+		// A picture the one after it took the place of, and the late one. Never having been named is
+		// not enough: DXGI is asked twice a picture, some 34 ms apart at 24 fps, and one held for two
+		// refreshes of 60 Hz can come and go in between.
+		for (int k = 0; k < i; k++) {
+			if (m_pending[k].bReplaceable && m_pending[k].bMissed && m_pending[k].bCounted) {
+				m_late++;
+				if (m_pending[k].bReady) {
+					LateReady(m_pending[k].refresh);
+				}
 			}
 		}
 		m_nPending -= i + 1;
@@ -923,7 +1208,7 @@ void CPresentSchedule::MadeLate()
 	}
 }
 
-void CPresentSchedule::Presented(unsigned presentId, const Plan& plan, long long tickCalled, double msInside, bool bReady)
+void CPresentSchedule::Presented(unsigned presentId, const Plan& plan, long long tickCalled, double msInside, bool bReady, bool bReplaceable)
 {
 	const bool bSettled = m_sinceFlush >= kSettling;
 	if (plan.bFrame) {
@@ -1018,6 +1303,7 @@ void CPresentSchedule::Presented(unsigned presentId, const Plan& plan, long long
 	pending.bCounted = bSettled && !plan.bBetween;
 	pending.bReady = bReady;
 	pending.bFrame = plan.bFrame;
+	pending.bReplaceable = bReplaceable;
 	m_lastPresentId = presentId;
 }
 

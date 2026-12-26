@@ -1,19 +1,23 @@
 # MPCVR-Plus
 
 A fork of [Aleksoid1978/VideoRenderer](https://github.com/Aleksoid1978/VideoRenderer) with more
-features. Every one of them is optional and off by default, and with all of them off the
-rendering is bit-identical to upstream.
+features. Every one of them is optional, and with all of them off the rendering is bit-identical to
+upstream. A fresh installation has three of them on: EWA Lanczos Sharp for the chroma
+(upstream's is Bilinear), render ahead, and the swap chain rebuilt against Windows' 23Hz
+stutter. The rest waits until you turn it on.
 
 | | |
 |---|---|
-| **Scaling** | seven upscalers chosen by measurement — ArtCNN C4F16 DS, Anime4K CNN x2 M, FSRCNNX 8/16, RAVU-zoom and the anti-ringing versions — with both lists ordered best first |
-| **Chroma** | six more methods, libplacebo's EWA Lanczos Sharp the default, and a 4:4:4 pre-pass that hands the hardware video processor a full picture: +7 dB of colour on 10-bit film |
-| **Detail** | deblocking (PP7, or SPP for a powerful GPU) and debanding on the decoded planes, and sharpening after the resize, each with five calibrated levels; a TV channel's logo found and hidden |
-| **DLSS 5 NR** | NVIDIA neural reconstruction (NGX feature 18) with a temporal stabilizer made for video |
+| **Scaling** | seven upscalers chosen by measurement — ArtCNN C4F16 DS, Anime4K CNN x2 M AR, FSRCNNX 8/16, RAVU-zoom and the anti-ringing versions — and Spline36 among the downscalers, both lists ordered best first |
+| **Chroma** | six more methods, libplacebo's EWA Lanczos Sharp the default, and a 4:4:4 pre-pass that hands the hardware video processor a full picture: its own chroma comes out 5.6 to 7.0 dB under the shaders' on 10-bit film |
+| **Detail** | deblocking (on the codec's own grid, by a network of our own, PP7 or SPP) and debanding on the decoded planes, and sharpening after the resize (Adaptive-Sharpen, Unsharp + Clamp, AMD CAS), each with five calibrated levels; DLSS's DLAA as a picture cleaner; a dither whose pattern moves; a TV channel's logo found and hidden |
+| **DLSS 5 NR** | NVIDIA neural reconstruction (NGX feature 18) with a temporal stabilizer made for video, on the picture reduced where the card cannot carry it whole |
 | **DLSS SR** | DLSS Super Resolution 4.5 for enlarging, and DLAA at native size or after downscaling (experimental) |
-| **Presentation** | render ahead, so none of it drifts off the audio clock |
+| **HDR** | Veyra's curve on the light of every picture sent in HDR, with its presets and a tune to the film playing; the measured peak started over at a scene cut; RTX Video HDR on films smaller than the driver takes |
+| **Frame generation** | a picture for every refresh, made by NVIDIA VFG, OccFGv2, EchoFG, or RIFE from a zip of its own, optionally on NVIDIA's TensorRT for RTX; the motion measured once by Optical Flow for every step that takes it |
+| **Presentation** | render ahead, a refresh chosen for every picture, so none of it drifts off the audio clock; the cadence hiccup hidden at a scene change or under a made picture; two of Windows' faults worked around; a video delay |
 | **Statistics** | each step and what it costs, and with rampageX's OSD Plus the codec, the audio path and the machine's load |
-| **Settings** | one page, seven tabs, in the order the picture travels through them |
+| **Settings** | one page, ten tabs, in the order the picture travels through them; ten presets on keys, three of them shipped; a registry key of their own |
 
 It was called MPCVR-DLSS5 until 1.7, when DLSS 5 stopped being the whole of it. The branch is
 still `dlss5`, so the filter reports itself as `0.11.1.xxxx.dlss5`.
@@ -64,7 +68,7 @@ was not found.
 | DLSS 5 NR | `nvngx_dlssnr.dll`, and `dlss\nvngx.dll` from the filter's zip | `dlss\` beside the filter, or where the *DLL* field says | NVIDIA publishes no download of it: it comes only inside the games that use DLSS 5, under their licence. Copies posted elsewhere on the web are not NVIDIA's | NVIDIA's, not redistributable |
 | NVIDIA VFG (*Pictures made by*) | `NVVideoEffects.dll`, `nvVFXVideoFrameGeneration.dll`, `NVCVImage.dll`, `nvngxruntime.dll`, `cudart64_12.dll`: 5 of the 19 files of the package's `nvvfx\libs`, 211 MB. RTX 40 and later | A folder `nvidia-vfx` beside the filter | NVIDIA's package index, no account: [pypi.nvidia.com/nvidia-vfx](https://pypi.nvidia.com/nvidia-vfx/), `nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl` (436 MB). A `.whl` is a zip: its folder `nvvfx\libs` holds them | NVIDIA's licences, in the `.whl`'s `nvidia_vfx-0.2.0.0.dist-info\licenses` |
 | The Visual C++ runtime, for NVIDIA VFG | `msvcp140.dll`, `vcruntime140.dll` | Installed in Windows; most PCs have it | Microsoft's Visual C++ Redistributable: [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) | Microsoft's |
-| RIFE | The folder `RIFE`: `onnxruntime.dll`, `DirectML.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `rife_v4.26_fp16_flow.onnx` | Beside the filter | `MpcVideoRenderer-RIFE-<version>.zip`, beside the filter's zip on this project's release page | Their licences, in the folder |
+| RIFE | The folder `RIFE`: `onnxruntime.dll`, `DirectML.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `rife_v4.26_fp16_flow.onnx` | Beside the filter | `MPCVR-Plus-RIFE-<version>.zip`, beside the filter's `MPCVR-Plus-<version>.zip` on this project's release page (`build_mpcvr.cmd` makes it as `MpcVideoRenderer-RIFE-<build>.zip`) | Their licences, in the folder |
 | RIFE on TensorRT for RTX (optional) | `onnxruntime_providers_nv_tensorrt_rtx.dll`, `tensorrt_rtx_1_8.dll`, `tensorrt_onnxparser_rtx_1_8.dll`, `cudart64_12.dll`: 4 of the package's, 192 MB; its `tensorrt_plugins.dll` and its Python files are not needed, and the whole folder works as well. RTX 30 and later | A folder `onnxruntime_ep_nv_tensorrt_rtx` in `RIFE` | [pypi.org](https://pypi.org/project/onnxruntime-ep-nv-tensorrt-rtx-cu12/#files), no account: `onnxruntime_ep_nv_tensorrt_rtx_cu12-0.5.1-py3-none-win_amd64.whl` (105 MB), the version tested. Its folder `onnxruntime_ep_nv_tensorrt_rtx` is the one | NVIDIA's [TensorRT for RTX licence](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/reference/sla.html); the plugin Apache 2.0 |
 
 The two cut-down folders, VFG's five files and TensorRT's four, ran the film in `playback_test
@@ -285,7 +289,8 @@ the network has the time for at that size.
 
 The network costs in proportion to the pixels it is given, and a 4K film gives it more than an
 RTX 4060 can carry in the time a picture lasts. *Working size*, on the DLSS 5 NR tab, runs it on
-the picture reduced -- 50 to 100 per cent of its size each way, in steps of 5, 100 by default --
+the picture reduced -- 50 to 100 per cent of its size each way, in steps of 5, or Auto, the default
+since December 2026 (below) --
 and carries what it changed back onto the picture at its own size. Game injectors such as
 OptiScaler offer the same trade. The DLL has a parameter whose name promises it,
 `DLSSNR.ScalingRatio`, and it does nothing: set to 0.5, `--tnrscale` measured the same pictures
@@ -373,6 +378,24 @@ the frame it names, says how much room is left. A new working size is taken on A
 again at it: seven pictures went undrawn in the bench while it did
 (`playback_test --nrscale 100 --nrscaleto 70`).
 
+**Auto** finds that size (`CNRWorkingSize`, `Source/DLSS/DlssTiming.h`). It goes by what is lost, and not by
+what might be: a card that keeps up is left by its driver at the clock that takes, and its times then say it
+is nearly too slow. So a film that loses no picture is left whole. One that does -- more than one in 32, over
+twelve pictures drawn first and 48 after -- has its card at the full clock, and is timed: the network on its own
+queue, the whole picture on the renderer's, from its first command to its last. The difference is what the
+rest of the chain takes, and the size chosen is the largest that, with that and the pictures the frame
+generation makes, stays under 85 % of a frame, one step of 5 % smaller at least. The network starts over at it,
+and the film is watched again. After some ten seconds, or four changes, nothing moves until the film, the
+picture or a setting does, so that the size cannot swing. Played on the times of the two tables
+(`dlssnr_harness --tcadence`), it settles at 55 % for the 3840x2160 film in two changes and at 70 for the 3840x1600
+one in one, some 30 to 40 pictures lost on the way, and leaves a 1080p film whole. In MPC-HC, on another
+3840x2160 film whose chain takes less, it took 75 % in 1.4 s at 60 Hz and at 24 (70 % on an HDR one at 23.976): 12 to 15
+pictures went without the network on the way and none in the twenty seconds after, where 100 % held by hand
+lost 92 of 379. What the card takes for a pixel
+is kept while the player is open, and the size with the film's own: the next film of that size starts at it.
+Without render ahead Auto is 100 %. The statistics say `Auto: 55 % (2112x1188)`, and the pacing trace notes each
+change.
+
 Optical Flow measures the film's picture once for every step (*Optical Flow, once*), before
 DLSS 5 NR, and the stabilizer and the network take its motion brought to the working picture.
 *Motion vectors resolution* (*Optical Flow resolution* until December 2026), on the Frame
@@ -441,7 +464,8 @@ So the stabilizer works **after** the network and never touches its inputs
    picture pixels each way, and each counts in it for the part it covers. The stabilizer always
    takes the raw vectors, which it was measured with. The history is moved along the vectors, so moving areas are steadied too. A
    vector is trusted according to its forward/backward consistency, its matching cost, and
-   how well the previous input, moved along it, matches the current one; where trust falls,
+   how well the previous input's luma, kept in the history's alpha and moved along it, matches
+   the current one; where trust falls,
    the network's output for that picture is used as it is.
 
    If Optical Flow cannot start (a GPU older than RTX 20, an old driver), nothing is
@@ -525,8 +549,8 @@ on 21 November 2026, when 2/3 was added:
 Full. The cleaned vectors cost 0.4 to 0.8 ms at 1080p and 0.8 to 2.4 ms at 2160p below Full:
 the global motion, its refinement and the block passes, the same DLSS SR runs on its own picture.
 
-The CPU side stays under half a millisecond: nothing waits for the GPU. Memory: about 95 MB
-at 1080p — the history, two input copies and the result at the working size — and 375 MB at
+The CPU side stays under half a millisecond: nothing waits for the GPU. Memory: about 62 MB
+at 1080p — the history and the result at the working size, and the vectors — and 242 MB at
 2160p, plus the Optical Flow engine's own buffers. With the stabilizer at 0, its history is
 not allocated and it does not run; Optical Flow still measures, for the network's vectors.
 
@@ -537,6 +561,17 @@ was still the weaker of the two everywhere anything moved, and the page offered 
 Optical Flow, which every card DLSS 5 NR runs on has.
 
 ---
+
+**A sharper history, tried and left out** (December 2026). The history is read with a bilinear, which softens
+a picture a little each time it falls off a whole pixel, and it is read again on every picture. Read by
+Catmull-Rom (`dlssnr_harness --tstabsharp`), on the network's own output at 1080p, the finest part of what the
+network adds keeps 79 % of itself instead of 73 on one film scene and 72 instead of 67 on a tracking shot, and
+0.1 to 3 points more on pictures panned at known speeds. But the two pictures are 0.03 to 0.04 of an 8-bit
+code apart on average, and under one code but for a pixel in a thousand: nothing to see, side by side or
+twenty times amplified. The shimmer is the same, the flicker of the finest detail the same to 6 % more, the trail
+behind an object 2 % longer, the pass 0.73 ms instead of 0.59 at 2160p. What the bilinear loses is mostly
+what the clamp to the neighbourhood and the average take anyway. The bilinear stays;
+`MPCVR_STAB_HISTORY=1` in the player's environment reads the other, to be looked at.
 
 ## DLSS Super Resolution (experimental)
 
@@ -1094,29 +1129,36 @@ frequencies in cycles per output pixel:
 | | 0.125 | 0.250 | 0.375 | 0.60 | 0.75 | 0.90 | halo | error |
 |---|---|---|---|---|---|---|---|---|
 | | *kept* | *kept* | *kept* | *folded* | *folded* | *folded* | | |
-| **Lanczos** | 1.003 | 1.010 | 0.881 | 0.178 | 0.010 | 0.004 | 0.045 | **0.087** |
-| **Bicubic sharp** | 1.063 | 1.118 | 0.936 | 0.136 | 0.118 | 0.044 | 0.075 | **0.097** |
-| **Spline36** | 1.000 | 0.993 | 0.856 | 0.200 | 0.007 | 0.004 | 0.040 | **0.101** |
-| Bicubic | 0.995 | 0.941 | 0.772 | 0.276 | 0.058 | 0.004 | 0.025 | 0.150 |
-| Bilinear | 0.962 | 0.853 | 0.691 | 0.346 | 0.146 | 0.024 | 0.000 | 0.208 |
-| Hamming *(default)* | 0.968 | 0.880 | 0.748 | 0.467 | 0.303 | 0.204 | 0.000 | 0.268 |
+| **Lanczos** | 1.003 | 1.011 | 0.881 | 0.181 | 0.010 | 0.001 | 0.012 | **0.089** |
+| **Spline36** *(default)* | 0.999 | 0.995 | 0.846 | 0.184 | 0.009 | 0.005 | 0.014 | **0.098** |
+| **Bicubic sharp** | 1.070 | 1.130 | 0.934 | 0.122 | 0.156 | 0.114 | 0.028 | **0.114** |
+| Bicubic | 0.995 | 0.936 | 0.758 | 0.273 | 0.067 | 0.000 | 0.009 | 0.154 |
+| Bilinear | 0.943 | 0.788 | 0.574 | 0.204 | 0.056 | 0.000 | 0.000 | 0.214 |
+| Hamming | 0.969 | 0.882 | 0.752 | 0.471 | 0.283 | 0.106 | 0.000 | 0.255 |
 | Box | 0.981 | 0.924 | 0.831 | 0.588 | 0.382 | 0.153 | 0.000 | 0.303 |
 
 `error` is the root mean square of all six, which weighs nothing by hand: a kernel that hands
 back more contrast than it was given is as wrong as one that loses some, and says so here
 instead of being rewarded for looking sharper. The list is in that order.
 
-**The top three are within fifteen per cent of each other and differ in taste rather than in
-worth.** Spline36 is the flattest in band -- 1.000 and 0.993, neither softening nor inventing
--- and rings least of the three, and pays for it with the most folded. Bicubic sharp folds
-least and buys that with 1.118 at a quarter of Nyquist, which is contrast the source did not
-have, and with the worst halo of all seven. Lanczos sits between them and wins the arithmetic
-by a nose. Any of the three is a good answer; the four below are not close.
+The figures are of December 2026, after a fault of all of them was put right: on Direct3D 11 they
+were centred half a pixel of the source beside the place they were making, up and to the left (Box
+too, but where the picture is reduced by two exactly, as here). The picture moved by as much, the
+taps fell unevenly about it, and the edges rang two to four times harder than they do here (Lanczos
+0.045, Bicubic sharp 0.075). Set against an exact reduction at 1.6 and 2.7 to 1, no method moves the
+picture by 0.02 pixel now, where 3.5 moved it by 0.15 to 0.49 (`playback_test --parity`).
 
-**Hamming, which is the default, is sixth of seven**, and it is upstream's default rather than
-a measured choice. It lets through 0.467 of a signal at 0.60 and 0.204 at 0.90 -- four and
-fifty times what Lanczos does -- and that is the aliasing that crawls. The default is left
-where upstream put it; changing it is a decision for whoever ships the build.
+**Lanczos and Spline36 are within ten per cent of each other and differ in taste rather than in
+worth.** Spline36 is the flattest in band -- 0.999 and 0.995, neither softening nor inventing --
+and Lanczos keeps a little more of the finest detail. Bicubic sharp folds least near the limit and
+buys that with 1.130 at a quarter of Nyquist, which is contrast the source did not have, with more
+folded further out and the worst halo of all seven. Any of the three is a good answer; the four
+below are not close.
+
+**Hamming, upstream's default, is sixth of seven.** It lets through 0.471 of a signal at 0.60 and
+0.283 at 0.75 -- more than twice and close to thirty times what Lanczos does -- and that is the aliasing
+that crawls. It was the default here too until December 2026; Spline36 is since, on a new
+installation and with the page's Default, a setting already saved keeping what it holds.
 
 Nothing in the table is free of the shaders themselves, and that the shipped shaders really
 are the kernels they are written from is a separate question. `dlssnr_harness --tdownport` is
@@ -1135,11 +1177,11 @@ why the ratios tested are beside it and not on it. And what a weighted sum is kn
 on how much it cancels, so the tolerance scales with sum|w| over |sum w| -- Lanczos and the two
 bicubics give their taps both signs.
 
-One thing it found and nobody has explained: at 1.11x, 262 of 112,896 of Lanczos's values sit
-further out than rounding accounts for here, by up to 1.3 % of scale, where the taps are
-nowhere near a branch point and the sum barely cancels. It is two orders below anything a
-mistyped coefficient would do, so the check does not call it a failure -- it prints it, which
-is the honest state of it.
+It found one thing that took until December 2026 to explain: at 1.11x, 262 of 112,896 of Lanczos's
+values sat further out than rounding accounts for, by up to 1.3 % of scale. The GPU's sine is good
+to about a thousandth, and not to a thousandth of itself: next to the centre tap the quotient
+`sin(x) / x` was not 1. The kernels now answer 1 there without asking, and not one value of the
+seven is out.
 
 Two of mpv's downscalers were measured the same way and are **not** offered: igv's
 **SSimDownscaler**, which works on what a downscaler made with the source beside it, and
@@ -1147,9 +1189,9 @@ Two of mpv's downscalers were measured the same way and are **not** offered: igv
 translated by `mpv_shaders.py` beside the shipped ones). Both keep what is in band -- 0.976 and
 0.999 at 0.375 cycles, where Lanczos keeps 0.881 -- by letting through almost everything that
 is not: 0.955 to 0.963 of a signal at 0.60 for SSimDownscaler (on Bicubic and on Hamming) and
-0.908 for DPID, against 0.178 for Lanczos and 0.467 for Hamming, the default. SSimDownscaler
+0.908 for DPID, against 0.181 for Lanczos and 0.471 for Hamming. SSimDownscaler
 also rings, 0.10 to 0.16 past the edge. By the root mean square of the six errors they come last,
-0.455 to 0.568 against Lanczos's 0.087: sharpness bought with exactly the crawling the table is
+0.455 to 0.568 against Lanczos's 0.089: sharpness bought with exactly the crawling the table is
 there to catch.
 
 ### Anti-ringing
@@ -1175,13 +1217,13 @@ reference really covers along its edges, so lower is better and 0 is a kernel th
 | **ArtCNN C4F16 DS** | −1.36 dB | **+1.37 dB** | **+0.38 dB** | +0.20 dB | **+2.92 dB** | 0.00028 | 14.5 ms |
 | **RAVU-zoom** | +1.56 dB | +0.58 dB | +0.20 dB | +1.58 dB | +0.65 dB | **0.00002** | 3.9 ms |
 | **FSRCNNX 16 AR** | +2.02 dB | +0.31 dB | −0.02 dB | +2.27 dB | +2.43 dB | 0.00005 | 18.0 ms |
-| **FSRCNNX 8 AR** | +1.58 dB | +0.15 dB | −0.11 dB | +1.96 dB | +1.98 dB | 0.00005 | 5.9 ms |
 | **FSRCNNX 16** | **+2.18 dB** | +0.23 dB | −0.12 dB | **+2.65 dB** | +1.76 dB | 0.00023 | 18.0 ms |
+| **FSRCNNX 8 AR** | +1.58 dB | +0.15 dB | −0.11 dB | +1.96 dB | +1.98 dB | 0.00005 | 5.9 ms |
 | **FSRCNNX 8** | +1.72 dB | +0.03 dB | −0.22 dB | +2.28 dB | +1.01 dB | 0.00020 | 5.9 ms |
+| Lanczos3 | +1.34 dB | +0.04 dB | +0.02 dB | +1.07 dB | +0.01 dB | 0.00000 | 1.2 ms |
 | Catmull-Rom | 0 | 0 | 0 | 0 | 0 | 0.00000 | 0.9 ms |
 | Lanczos2 | +0.04 dB | −0.02 dB | −0.01 dB | +0.05 dB | +0.01 dB | 0.00000 | 0.9 ms |
 | Mitchell-Netravali | −1.98 dB | −0.16 dB | −0.15 dB | −1.50 dB | −0.40 dB | 0.00000 | 0.8 ms |
-| Lanczos3 | −1.23 dB | −0.66 dB | −0.43 dB | −0.42 dB | −0.04 dB | 0.00005 | 1.2 ms |
 | Jinc2m | −3.48 dB | −2.65 dB | −1.75 dB | −1.02 dB | +1.61 dB | 0.00039 | 2.6 ms |
 
 How to read it. **A clean 1080p master** is where FSRCNNX 16 wins and ArtCNN DS loses, because
@@ -1190,6 +1232,9 @@ takes real detail with the noise. **A real film** — grain, and compression on 
 other way round: ArtCNN DS gains a decibel on everyone else, because it is the only one that
 does not amplify what the encoder left behind (it keeps grain at 0.43 of the reference's, the
 others push it to 2.2). **Line art** wants a network, any network, and Catmull-Rom is the floor.
+**Lanczos3** is the best of the classic kernels since December 2026: upstream's shader read the first
+of its six samples twice and never the second, and gave the six the window of Lanczos2, and it
+was then behind Catmull-Rom everywhere, by 1.23 dB on a clean 1080p master.
 **Jinc2m**, the filter's old default, is last on film everywhere and rings four times harder
 than anything else; it earns its place only on drawn lines.
 
@@ -1211,30 +1256,39 @@ through an mpv prescaler, each plane on its own and placed where the video's chr
 it (MPEG-2, co-sited or centred). All three want Direct3D 11 and 4:2:0 in planes; elsewhere —
 4:2:2, the hardware video processor without the box below, Direct3D 9 — Catmull-Rom does it.
 
-Measured through the filter itself, on six 1080p film frames played as 4:2:0 with the chroma
-sited where video puts it and compared with the same frame in 4:4:4 (`playback_test --chroma`),
-plus the doom9 line-art test. PSNR of Cb and Cr over the picture, then along the luma's edges,
-where bleeding shows and where the eye looks:
+Measured through the filter itself, on six 4K film frames played as 4:2:0 with the chroma sited
+where video puts it and compared with the same frame in 4:4:4 (`playback_test --chroma`, the middle
+800x450 of each), plus the doom9 line-art test at its own 640x480. PSNR of Cb and Cr over the
+picture, then along the luma's edges, where bleeding shows and where the eye looks, against
+Catmull-Rom:
 
 | Method | Cb/Cr | at luma edges | whole picture | line art, at edges | what it costs |
 |---|---|---|---|---|---|
-| **Jinc (EWA)** | **+0.22 dB** | **+0.61 dB** | **+0.20 dB** | +0.25 dB | about 32 texels a pixel, in the conversion shader |
-| **RAVU-zoom** | −0.05 dB | +0.47 dB | −0.08 dB | +1.89 dB | a pass of its own, 2.4 ms at 1080p |
+| **EWA Lanczos Sharp** *(default)* | −0.02 dB | **+0.24 dB** | −0.07 dB | +0.47 dB | 29 texels a pixel, in the conversion shader |
+| **EWA Ginseng** | −0.03 dB | **+0.22 dB** | −0.08 dB | +0.40 dB | the same |
+| **Jinc (EWA)** | −0.02 dB | **+0.21 dB** | −0.07 dB | +0.35 dB | the same |
+| **EWA Lanczos4 Sharpest** | **+0.09 dB** | −0.01 dB | **+0.09 dB** | +0.92 dB | four lobes, in the conversion shader |
 | Catmull-Rom | 0 | 0 | 0 | 0 | 16 texels a pixel |
-| **FSRCNNX 8 AR** | −0.32 dB | −0.21 dB | −0.35 dB | **+2.28 dB** | a pass of its own, 4.0 ms at 1080p |
-| Bilinear | −0.29 dB | −0.73 dB | −0.26 dB | −1.55 dB | one bilinear fetch |
-| Nearest-neighbor | −1.75 dB | −2.94 dB | −1.68 dB | −3.30 dB | one fetch |
+| **RAVU-zoom** | −0.41 dB | +0.01 dB | −0.42 dB | **+1.71 dB** | a pass of its own, 2.4 ms at 1080p |
+| **FSRCNNX 8 AR** | −0.55 dB | −0.53 dB | −0.56 dB | +0.33 dB | a pass of its own, 4.0 ms at 1080p |
+| Bilinear | −0.12 dB | −0.65 dB | −0.04 dB | −1.28 dB | one bilinear fetch |
+| Nearest-neighbor | −1.63 dB | −3.02 dB | −1.21 dB | −2.20 dB | one fetch |
 
-Film and drawn lines want opposite things here, and the list is ordered for film, as asked.
-**Jinc** is the one to take: it is the only method above Catmull-Rom on both the colour itself
-and the colour along edges, it shifts nothing, and it stays inside the conversion shader, which
-reads about thirty-two texels a pixel for it instead of Catmull-Rom's sixteen — it never cost a frame
-in any of the tests here. **RAVU-zoom**
-gains almost as much on edges but half a tenth of a decibel of overall colour, and leaves the
-one-tenth-of-a-level offset every luma-trained network leaves on a chroma plane. **FSRCNNX 8
-AR** is below Catmull-Rom on film — a network trained on luma has no business guessing colour
-from a photograph — and the best of all of them on drawn lines by a wide margin, which is why
-it is in the list at all: it is the entry for animation.
+Film and drawn lines want opposite things here, and the list is ordered for film, as asked: by the
+colour along the edges, and by the whole picture's where that is a hundredth of a decibel apart, as it
+is for EWA Lanczos4 Sharpest, Catmull-Rom and RAVU-zoom since Catmull-Rom was put right (below).
+**EWA Lanczos Sharp** is the one to take: it and its two neighbours are the only methods clearly
+above Catmull-Rom on the colour along edges, they shift nothing, and they stay inside the conversion
+shader. **RAVU-zoom** gives up four tenths of a decibel of overall colour on film, leaves the
+one-tenth-of-a-level offset every luma-trained network leaves on a chroma plane, and is the best of
+them all on drawn lines, which is why it is in the list: it is the entry for animation. **FSRCNNX 8
+AR** is below Catmull-Rom on film -- a network trained on luma has no business guessing colour from
+a photograph.
+
+These are the figures of December 2026. Before then Catmull-Rom drew every other line of ordinary
+(left-sited) chroma with the wrong segment of its curve, past the curve's end: put right, it gained
+0.3 to 0.8 dB, and every method's lead over it in the tables that follow, measured before, is that
+much too long.
 
 Two methods the study measured and the filter does **not** offer: **KrigBilateral** collapses
 on line art (−6.7 dB) and is under Catmull-Rom on film; **CfL Prediction** wins only the
@@ -1271,8 +1325,8 @@ everything. An 800x450 crop of the same frames ranks them in the same order.
 
 Since 3.0 three of them are in the **Chroma upsampling** list beside the Jinc, measured the same
 through the list as through the hook: **EWA Lanczos Sharp**, the default for a fresh
-installation, **EWA Ginseng** and **EWA Lanczos4 Sharpest**, in that order with the Jinc between
-Ginseng and RAVU-zoom and Lanczos4 Sharpest after RAVU-zoom. Like the Jinc they need Direct3D 11
+installation, **EWA Ginseng** and **EWA Lanczos4 Sharpest**, in that order with the Jinc before the
+last of them. Like the Jinc they need Direct3D 11
 and 4:2:0 in planes, Catmull-Rom standing in elsewhere. What they cost in the conversion shader,
 a 1920x1080 picture on the RTX 4060: Catmull-Rom 0.2 ms, the Jinc, EWA Lanczos Sharp and EWA
 Ginseng 0.4 ms, EWA Lanczos4 Sharpest 0.5 ms, against RAVU-zoom's 1.2 ms and FSRCNNX 8 AR's 1.4
@@ -1519,6 +1573,9 @@ the luma's edges where bleeding shows, and the constant shift of Cb and Cr in 8-
 | | **Jinc before it** | **56.61** | **53.51** | **0.06 level** |
 | | Catmull-Rom, shaders alone | 55.71 | 51.85 | 0.01 level |
 
+The rows of Catmull-Rom are from before its curve was put right (*What each one is worth:
+chroma*): 0.4 to 0.6 dB more since over the picture, 0.5 to 0.8 along the edges.
+
 The processor's own chroma comes out between Nearest and Bilinear: 5.6 to 7.0 dB under the
 shaders on a 10-bit film, 3.9 to 5.8 dB along its edges. On a 10-bit source it also
 shifts the colour by about seven tenths of a level: its driver reads the studio range as
@@ -1674,8 +1731,9 @@ without a loop filter -- MPEG-2 (DVDs, standard-definition TV), MPEG-4 part 2 (X
 show their 8 x 8 blocks and ring along contours. The codecs that smooth their own blocks --
 H.264, HEVC, AV1 -- flatten slow gradients into steps instead: bands across a sky, a wall, a
 fade. madVR has an *artifact removal* for both, with an algorithm of its own that is not
-public; this one is made of two that are, written again for Direct3D and measured against
-FFmpeg's own implementations of them.
+public. Here there are four deblockings and a debanding: two of FFmpeg's and libplacebo's,
+written again for Direct3D and measured against the originals, and since December 2026 two of
+our own that keep the picture sharp.
 
 **Both work on the decoded planes, before anything converts or resizes the picture.** That
 is where the codec made the damage: luma in 8 x 8 blocks at its own size, chroma in 8 x 8
@@ -1696,9 +1754,74 @@ chroma in one texture, and an interlaced picture is two fields woven, so those t
 untouched, and the statistics say why. **With RTX Video Super Resolution chosen, both step
 aside**: it cleans the picture itself, in its own network, and it is not cleaned twice.
 
+### Deblocking: on the codec's grid, or by a network
+
+PP7 and SPP, below, take whatever lies under a threshold for damage, everywhere in the picture.
+Film grain and fine texture lie there too: at their weakest level they still take a tenth of the
+finest detail from a picture nothing had damaged, and that is what was seen as blur. The two
+methods at the head of the list work the other way round.
+
+- **Grid Deblock (DVD, XviD, DivX)** measures the picture before it touches it. A block codec's steps
+  are taller on the lines of an 8 x 8 grid than beside them; a compute pass compares the eight
+  places such a grid can lie at, both ways, on every picture, and says whether there is one, where,
+  and by how much its steps stand out. No grid -- a Blu-ray, a film H.264 or HEVC has already
+  smoothed -- and **every sample is written as it was read, to the bit**. Where there is one, HEVC's
+  own deblocking filter runs on its lines and nowhere else, two pixels each side, moving none by
+  more than the excess measured, and not at all where the steps beside the line are as tall. The
+  measure stays on the GPU, so the strength is each picture's own and nothing is waited for.
+- **Neural Deblock** is a network of our own: 60 832 weights, trained on films put through the codecs
+  that damage them, at rates from transparent to ruined, once or one after the other as television does
+  (HEVC most of all, H.264, AV1, VP9, MPEG-2, MPEG-4, DivX 3, WMV; `tools/dlssnr_probe/deblock_net` holds
+  the trainer and what makes its clips). HEVC and the codecs after it smooth their own blocks, so that what
+  they leave short of bits is no grid: a door, a wall or a cheek made of flat patches of 16 to 64 pixels, a
+  code or two apart. To tell one from the picture a pixel has to see far, so the network works on two
+  floors, cells of 2 x 2 pixels with their Cb and Cr, luma and chroma repairing each other, and cells of
+  4 x 4 below them where most of its layers are: 40 pixels and more on every side. It is shown differences
+  and not levels, in which a patch one code off is not lost. The grid filter runs first, for the blocks of
+  8 x 8 that MPEG-2 and MPEG-4 leave, and touches nothing on the others. 4:2:0 films; the grid filter alone
+  takes the rest.
+
+On a television film at 1080p, HEVC at 2.8 Mb/s, a red car door and its bonnet under trees: the bends its
+patches make in what is flat (the smoothed picture's, over 8 pixels) go from 1.54 codes to 1.08, 0.95 and
+0.86 at levels 1, 3 and 5, where RTX Video Super Resolution at the picture's own size leaves 1.39 and PP7
+at level 3 1.31; the finest detail of the leaves and the faces keeps 1.00, 1.00 and 0.99 of its energy, PP7 0.96. RTX
+VSR brings that to 1.08: it sharpens, which *Sharpening* on the Detail tab does here.
+
+Measured on clips of films none of which is within 45 seconds of what the network learnt on, four
+of them from films it never saw, through FFmpeg's encoders with their P and B pictures: MPEG-2 and
+MPEG-4 at quantizers 3, 6 and 12, x264, x265 and SVT-AV1 from good to starved, fifteen encodings
+(`clips.py judge`, then `dlssnr_harness --tclean --files`). *kept* is the share of an undamaged
+picture's finest detail that is still there, *fine* the energy of the finest detail over the true
+picture's -- an encoder has already taken some -- and *block* the steps on the grid over the others,
+against the true picture's 1.00. The time is one picture's three planes on an RTX 4060:
+
+| | undamaged | | MPEG-2 q6 | | | | all fifteen | | | | 1080p | 2160p |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| level | psnr | kept | Y | Cb, Cr | fine | block | Y | Cb, Cr | fine | block | ms | ms |
+| untouched | — | 1.00 | 40.58 | 46.00 | 1.02 | 1.46 | 39.40 | 45.64 | 0.76 | 1.23 | — | — |
+| **Grid Deblock**, 3 | to the bit | 1.00 | 40.89 | 46.28 | 0.89 | 1.12 | 39.51 | 45.75 | 0.71 | 1.07 | **0.32** | **0.95** |
+| **Neural Deblock**, 1 | 91.9 | 0.99 | 41.02 | 46.42 | 0.90 | 1.19 | 39.63 | 45.91 | 0.70 | 1.09 | 5.1 | 17.3 |
+| **Neural Deblock**, 3 | 82.3 | 0.98 | 41.22 | 46.58 | 0.81 | 1.09 | 39.70 | 46.00 | 0.65 | 1.05 | 5.1 | 17.3 |
+| Neural Deblock, 5 | 67.1 | 0.96 | 41.12 | 46.57 | 0.72 | 1.01 | 39.61 | 45.98 | 0.61 | 1.02 | 5.1 | 17.3 |
+| PP7, 1 | 52.8 | 0.91 | 40.92 | 46.48 | 0.90 | 1.23 | 39.57 | 45.94 | 0.69 | 1.11 | 0.29 | 1.1 |
+| PP7, 3 | 46.9 | 0.82 | 41.07 | 46.33 | 0.76 | 1.09 | 39.31 | 45.59 | 0.61 | 1.05 | 0.29 | 1.1 |
+| SPP, 1 | 51.2 | 0.86 | 41.28 | 46.68 | 0.79 | 1.14 | 39.72 | 45.99 | 0.62 | 1.07 | 0.90 | 3.5 |
+| SPP, 3 | 47.2 | 0.78 | 41.47 | 46.52 | 0.66 | 1.03 | 39.54 | 45.70 | 0.53 | 1.02 | 0.90 | 3.5 |
+
+The network at its default comes nearer the true picture than PP7 does, and as near as SPP at its weakest,
+taking 2 % of an undamaged picture's finest detail where SPP takes 14; such a picture stays at 82 dB, a
+change nobody sees, where PP7 at its weakest leaves it at 53. It is the dearest: 5.1 ms at
+1080p, an eighth of the time a picture lasts at 24 per second, and at 2160p two fifths, which is what the
+grid filter is for where the film has a grid.
+
+The network's levels say how damaged it is to take the film for, from hardly at 1 to ruined at 5: it was
+taught with that word beside the picture, off by up to a quarter, so that it also goes by what it sees. The
+grid filter's are how far past the measured excess a pixel may move.
+
 ### Deblocking: PP7 or SPP
 
-Two methods are offered, both of FFmpeg's, from MPlayer:
+Two more methods are offered, both of FFmpeg's, from MPlayer. They take more of the blocks out,
+and more of the picture with them:
 
 - **PP7** (`pp7`), the light one: for each pixel, the 7 x 7 window around it is transformed,
   the coefficients under the quantizer the codec is assumed to have used are dropped, and only
@@ -1750,7 +1873,7 @@ The methods are FFmpeg's; what differs here is that they compute in floating poi
 over 8 grids here is ahead of FFmpeg's over 64 by 0.24 to 0.55 dB. On the codecs
 with a loop filter there is little left to take out: 0.15 to 0.25 dB.
 
-### The five deblocking levels
+### The five levels of PP7 and SPP
 
 Each level is the strength that does best on one rung of a ladder of damage: MPEG-2 intra
 blocks at quantiser_scale_code 2, 4, 8, 12 and 16 (`--tclean --ladder`), for each method on
@@ -1812,10 +1935,16 @@ picture to the next by half as much again (1.38 to 2.02 thousandths of the range
 
 One picture's three planes in 4:2:0 on the RTX 4060 (`dlssnr_harness --tclean`): the
 deblocking 0.28 ms at 1080p and 1.10 ms at 2160p with PP7, 0.88 and 3.44 with SPP, whatever
-the level; the debanding 0.10, 0.13, 0.18, 0.19 and 0.31 ms over its five levels at 1080p
+the level (the two sharp ones are in the table above); the debanding 0.10, 0.13, 0.18, 0.19 and
+0.31 ms over its five levels at 1080p
 (0.39 to 1.33 at 2160p). PP7 and the debanding at their default levels, 0.46 and 1.80 ms; both
 at level 5, 0.59 and 2.43. SPP and the debanding, 1.06 and 4.15 ms; at level 5, 1.20 and 4.79.
-The statistics give the figure for the film playing, on the *Artifacts* step.
+The statistics give the figure for the film playing, on the *Artifacts* step, and what the measure
+of the codec's grid found: how far its steps stand out, or that there is none.
+
+An 8-bit film that is cleaned is worked on in ten bits from there on, where the *Texture format* is
+automatic, and dithered once at the end: until December 2026 it was rounded to eight again as it
+left the planes, and the steps the debanding had smoothed came back a level high.
 
 ### With DLSS 5 NR and with RTX Video Super Resolution
 
@@ -2112,7 +2241,11 @@ blue noise, its energy in the high frequencies -- and keeps the step below: `flo
 threshold) / Q`, Q 255 for an 8-bit swap chain and 1023 for a 10-bit one. It runs only where
 the picture holds more than the swap chain: an 8-bit swap chain behind deeper textures, or a
 10-bit one behind 16-bit float textures. Behind 10-bit integer textures every step writes ten
-bits and rounds, and nothing dithers. The swap chain is 10-bit for HDR output, and for SDR when
+bits and rounds, and nothing dithers. Where the last step before it is the sharpening, the HDR curve
+or Jinc2m enlarging the picture, that step puts the dither on as it draws and there is no pass for
+it: 1.4 ms of GPU a picture became 0.95 for a 1080p film enlarged to 4K by Jinc2m, and 3.8 became
+3.45 for the same film through RTX Video HDR and the curve, with 64 MB of textures less (RTX 4060). The
+swap chain is 10-bit for HDR output, and for SDR when
 the display reports ten bits or more and the textures are deeper than eight; it is never more
 than ten, whatever the link to the display carries (twelve bits to a television is the
 driver's affair).
@@ -2316,7 +2449,7 @@ On the screen, read off an HDR desktop on the same paused picture with the curve
 | An HDR10 film peaking at 4000 nits, passthrough, *Highlight guard* | 1.60 → 1.59 | 27.8 → 27.8 | 6049 → 1909 |
 
 and the metadata of the second said 2000 nits, the cap on that display. It costs 0.3 to 0.4 ms a
-picture at 3840x2160 on an RTX 4060 (Finish 0.7 ms against 0.3 and 0.4 without it, in turns).
+picture at 3840x2160 on an RTX 4060 (3.4 ms a picture in all, enlarged by Jinc2m, against 3.0 without it).
 
 ### Tuning it to the film
 
@@ -2474,7 +2607,8 @@ cured it. Measured with a 30 fps film on a screen at 30Hz (`playback_test --hz 3
 time, with the Sync offset reading -7 throughout.
 
 The renderer now asks DXGI for one picture waiting and no more
-(`IDXGIDevice1::SetMaximumFrameLatency(1)`). Same test: queue 1, on screen +43 ms. At 60Hz
+(`IDXGIDevice1::SetMaximumFrameLatency(1)`; two since December 2026 for the pictures the next may
+replace, which cannot queue). Same test: queue 1, on screen +43 ms. At 60Hz
 nothing moves -- sync offset -7.0 to -7.1 ms across the battery, on screen within 6 ms of the
 picture's time, nothing skipped.
 
@@ -2646,9 +2780,38 @@ it. In MPC-HC, a 1080p film at 25 fps with DLSS 5 NR and no RTX Video HDR, on an
 
 Six buffers measure as three do, and with nothing heavy in the chain two and three play the
 same: 457 pictures presented of a film's first 18 seconds either way, 4 left out as it
-starts. So an SDR picture gets three, and an HDR one keeps upstream's six.
-`MPCVR_SWAPCHAIN_BUFFERS=2` in the player's environment gives the two back, to measure it
-again.
+starts. So an SDR picture gets three. An HDR one keeps upstream's six. Three played the same in
+December 2026, picture for picture, at 23.976Hz and at 60Hz, with the processor's chain alone (18 ms
+a picture) and with DLSS 5 NR and DLSS SR (23.7), and with the GPU held up on purpose; the other
+three are 100 MB at 2160p, kept as a margin. The frame generation takes seven, some of which wait.
+`MPCVR_SWAPCHAIN_BUFFERS=n` in the player's environment forces the count, to measure it again.
+
+**A refresh the system misses.** Now and then a picture ready in time is not put on its refresh: the
+driver polls the card, a program wakes, and the refresh goes by. A picture was presented with a sync
+interval of 1, which kept it its place in the queue and had the next one wait behind it. At a
+film's own rate that is two hitches: the picture before held a refresh longer, every picture after
+it a refresh late, and two seconds later one left out to catch up. Since December 2026 a scheduled
+picture is presented with an interval of 0: the next one takes the place of the one that missed, is
+on its own refresh, and nothing after it is late. It does not tear, which takes a flag the swap chain
+is not made with, and it changes nothing where no refresh is missed, each picture having one of its
+own and one call.
+
+`MPCVR_GPU_STALL=240,100` in the environment holds the GPU up on every 240th picture, a hundred
+copies of a 4K texture, so that a miss is had when it is asked for. The film at 23.976 fps, the screen
+at 23.976Hz, a minute, six of them:
+
+| | shown too long | left out | off their time, at most |
+|---|---|---|---|
+| interval 1 (`MPCVR_PRESENT_INTERVAL=1`) | 6 | 5, about 2 s after each | 66 ms |
+| interval 0 | — | 6, the ones that missed | 21 ms, as on every other picture |
+
+At 60Hz the two play the same but for the 3:2's own accidents. No made picture hides a missed refresh, as one
+hides a cadence slip: a slip is known before it comes, a miss once it has gone by. At 60Hz the picture that
+missed is on the next refresh, where it belongs by then. At the film's own rate a picture made half way would
+bring the jump after the miss from two pictures to one and a half, and leave the stop before it, for 2 to 5 ms
+of GPU at the moment the GPU is late. The statistics count the picture that
+missed as *shown late*. Exclusive fullscreen and the frame generation's pictures keep an interval of
+1 or more.
 
 **A swap chain that starts skipping flips.** A 4K HDR10 film at 23.976 fps (film H), MPC-HC
 fullscreen on the television at 23.976Hz, the video processor's chain with HDR output, the
@@ -2812,11 +2975,11 @@ Two boxes of the Presentation tab's *Frame pacing workarounds* say where they go
   within 12.5 ms of its time in a 3:2 cadence, against 8.3 ms where they fall, and within 17 ms at
   29.97 and 59.94; at a film's own rate the step was already kept to three quarters of a refresh,
   and the repeat or the picture left out that the drift owes waits for a cut within it.
-- and **Otherwise, an interpolated frame (VFG, else EchoFG)** (*on a cut, else made*): the same, and
+- and **Otherwise, an interpolated frame (VFG, else OccFGv2)** (*on a cut, else made*): the same, and
   a slip that no cut came in time for shows a picture made between the two, on the refresh it adds:
-  NVIDIA VFG's where it runs and has the time, EchoFG's otherwise (below). A picture left out at a
-  film's own rate stays one. Until December 2026 it was *Otherwise, show an interpolated frame
-  (EchoFG)*, and EchoFG's alone.
+  NVIDIA VFG's where it runs and has the time, OccFGv2's otherwise, and EchoFG's where the GPU has
+  no time for that either (below). A picture left out at a film's own rate stays one. Until December
+  2026 it was *Otherwise, show an interpolated frame (EchoFG)*, and EchoFG's alone.
 
 **Ticked, they run only where slips come often enough to be seen.** Watching for a cut means
 copying every picture out and measuring it, 0.2 ms a picture at 1280x720 on the RTX 4060, for a
@@ -2863,9 +3026,9 @@ and a half minutes of film beside ffmpeg's scene score (`dlssnr_harness --tcaden
 called, every picture ffmpeg scores past 0.3 among them, and 12 called where ffmpeg scores under
 0.1, all in eight seconds of flashes where the picture changes as much as at a cut.
 
-**The made picture** is EchoStorm's frame synthesis, EchoFG, from its motion estimate: the picture
-between the last one and this one at the moment of the refresh the slip adds, with the subtitles,
-the statistics and the player's own bitmap drawn over it as over any picture. Its Direct3D 11 host
+**The made picture** is EchoFG's, EchoStorm's frame synthesis: the picture between the last one and
+this one at the moment of the refresh the slip adds, with the subtitles, the statistics and the
+player's own bitmap drawn over it as over any picture. Its Direct3D 11 host
 (`Source/FrameGen/echo/EchoSynth11.cpp`) makes the very picture EchoStorm's own Direct3D 12 code
 makes, to the byte, at 1080p and at 4K (`dlssnr_harness --tcadencemade`, beside EchoStorm's code):
 on a pan of a 4K film frame, 52.7 dB from the picture truly there at 1080p and 51.9 at 4K, where a
@@ -2971,26 +3134,29 @@ window; no slip went on a 3.
 
 **NVIDIA VFG's, since December 2026.** The box asks for VFG where it runs -- the 64-bit filter, its
 runtime installed and a GPU it takes (*Frame generation*) -- with the Frame generation tab's *VFG
-model*, which is live for it, and EchoFG makes the frame otherwise and while the model loads. Whether
+model*, which is live for it; without VFG, and while its model loads, the frame is OccFGv2's, or
+EchoFG's where the GPU has no time for OccFGv2 (since 3.6; EchoFG's until then). Whether
 the model has the time is decided by measurement before the first hiccup, never on one: what it took
 as it was loaded (`CVfgGenerator::WarmUp`), where that is past a refresh and a half -- the film
 playing stretches it --, then two frames made on the pair at hand and not shown. The model is kept
 if its time, a low one of its last nine, and 1 ms more fit in a refresh: the frame takes a repeat's
-place. Otherwise the model below is loaded, high to medium to low, and EchoFG only after low
+place. Otherwise the model below is loaded, high to medium to low, and OccFGv2 only after low
 (`CadenceJudgeVfg`). At each hiccup the renderer waits for the GPU up to the last moment the quicker
-of VFG and EchoFG allows, then has VFG make the frame if its time still fits before its refresh,
-else EchoFG on EchoFG's own time, else the slip is a plain one; two hiccups in a row VFG has no
-time for step its model down too. EchoFG is timed three times on frames not shown, its median the
+of VFG and OccFGv2 allows, then has VFG make the frame if its time still fits before its refresh,
+else OccFGv2 on its own time, else the slip is a plain one. Two hiccups in a row VFG has no time for
+step its model down too, and two in a row OccFGv2 has none for leave them to EchoFG, until the
+picture's size, the setting or the film changes. OccFGv2, or EchoFG in its place, is timed three
+times on frames not shown, its median the
 time, and once more after a hiccup refused on it: the first frame either makes is made cold, and
 EchoFG's first, alone, once took 71.1 ms of GPU at 1280x720 where the films after it in the same
 process took 0.8 to 2.2 -- every hiccup of that film was refused, and no frame was made again to
 learn better. The *Cadence* step of the
 statistics says `VFG` and the model, with the one asked for where that was too slow (`medium (high
-is too slow here)`), and the pacing trace notes each step down and each hiccup EchoFG made in VFG's
-place. On the RTX 4060 the low and medium models fit a 60Hz refresh at 1080p and at 4K, the high one
+is too slow here)`), or `OccFGv2` or `EchoFG` and why, and the pacing trace notes each step down and
+each hiccup made in VFG's place. On the RTX 4060 the low and medium models fit a 60Hz refresh at 1080p and at 4K, the high one
 at neither, 31.6 ms a frame at 1080p (*VFG model*, below).
 
-Measured with `playback_test --file --cadence 2 --framegen 0`, every slip forced
+Measured with `playback_test --file --cadence 2 --framegen 0` before OccFGv2, every slip forced
 (`MPCVR_CADENCE_NOCUT=1`), the film at 800x450 in a 1280x720 window at 60Hz, on the RTX 4060,
 90 seconds each (`pacing_report.py` on the trace):
 
@@ -3123,13 +3289,13 @@ last picture's refresh against its time, which the film then stays near (*A film
 the screen's rate*, below): the cadence slips of the Presentation tab have nothing left to place.
 
 **Who makes them.** The bench measured every frame generator there is on a film at 1080p and 4K,
-its pictures one in two against the ones truly between (`tools/dlssnr_probe/FG_BENCH.md`, RTX 4060):
-NVIDIA's Video Frame Generation (VFG) made the best, 38.85 dB at 1080p and 39.14 at 4K, half a
-decibel above DLSS FG (38.44), and EchoFG, the frame generation branch's port of EchoStorm, the
-cheapest, 38.33 for 0.9 ms of GPU at 1080p. VFG runs on CUDA, and the filter hands it its own
-textures on the GPU: `--tfgport` has it make the bench's picture to the bit, its model load in
-216 ms and a picture take 4.29 ms of GPU at 1080p and 5.46 at 4K. Its model loads on a thread of
-its own, EchoFG making the pictures meanwhile.
+its pictures one in two against the ones truly between (`tools/dlssnr_probe/FG_BENCH.md`, RTX
+4060): NVIDIA's Video Frame Generation (VFG) made the best, 38.85 dB at 1080p and 39.14 at 4K, half
+a decibel above DLSS FG (38.44), and EchoFG, the frame generation branch's port of EchoStorm, the
+cheapest, 38.33 for 0.9 ms of GPU at 1080p. OccFGv2 stands between the two since December 2026
+(below). VFG runs on CUDA, and the filter hands it its own textures on the GPU: `--tfgport` has it
+make the bench's picture to the bit, its model load in 216 ms and a picture take 4.29 ms of GPU at
+1080p and 5.46 at 4K. Its model loads on a thread of its own, OccFGv2 making the pictures meanwhile.
 
 **VFG's model** is the tab's *VFG model*, one of the three its SDK has: on the film at 1080p the low
 one made 38.44 dB for 1.1 ms of GPU a picture, the medium 38.85 for 4.4 ms, the high 38.93 for
@@ -3151,21 +3317,53 @@ every 41.7 ms: the high model cannot, on this card, at any size a film is shown 
 film at a quarter of its rate, the pictures at 1/4, 2/4 and 3/4 between two, it makes 35.61, 34.36 and
 35.84 dB against the medium's 35.50, 34.29 and 35.80: 0.04 to 0.11 dB for seven times the cost.
 
-**EchoFG's pictures after a pair's first cost less than the first.** EchoFG analyses part of the
-work from the pair alone: the match errors, the vectors carried onto the picture before, and the
-floor its grain matching measures. It does this for the first picture made between two drawn ones
-and keeps it for the others. The frame generation makes two pictures a pair at 24 fps on 60Hz, and
-four or five at 120Hz. On the RTX 4060 (`--tfggen`, three pictures a pair):
+**OccFGv2** (December 2026) is EchoFG with passes of the filter's own round its synthesis. A film moves in ways a pan does not show: a
+hand too quick for the motion estimate, people passing before a room, a camera drawing back, a channel's
+logo that stays while the picture moves. There EchoFG, which blends the two frames along
+whatever vector agrees best, left a ghost of the hand, a trail behind the people, a torn edge and a smeared
+logo. So the vectors are first put right on the pair, each cell taking a neighbour's, near or far, where the
+two pictures agree better on it; and each point of the picture is then given to the frame that shows it.
+Which one that is, and along which motion, a small network says (450 weights, trained on film with the
+picture truly between at hand), from how well the two sides agree, near the point and round it, and whether
+each point moves that way itself. Most points have one motion the pictures agree on, and never reach it.
 
-- on an SDR picture, with its grain matching, a picture after the first costs 0.54 ms of GPU at
-  1080p against 1.20 for the first, and 1.53 ms at 4K against 3.51;
-- on an HDR picture, which has no grain matching, it costs 1.17 ms against 1.60 at 1080p, and 3.73
-  against 4.79 at 4K.
+On a tracking shot at 25 pictures a second, one in two hidden, the picture comes 1.2 dB nearer the true one
+(36.55 with EchoFG, 37.78 dB) and what covers and uncovers 1.8 (30.86, 32.70), where VFG's medium model makes
+37.70 and 32.83; on the bench's own film 0.3 and 0.4. It costs 2.9 ms for the first picture of a pair at 1080p
+on that shot, where EchoFG takes 0.5 and VFG 5.3, and 5.0 at 2160p where EchoFG takes 2.3 (`FG_BENCH.md`,
+*OccFGv2*). It stands on the same motion as EchoFG, whichever source *EchoFG, OccFGv2* asks for. *Auto* has it
+wherever VFG does not run, and it takes over from VFG where the GPU has no time for VFG's low model, for the
+hiccups' pictures as well; EchoFG takes over from it the same way. The pictures RIFE has not made in time
+stay EchoFG's: they are made in what little is left before their refresh. OccFG, in the list of builds that never went out, decided by fixed rules what this has a
+network decide, and lost 0.2 to 0.9 dB to EchoFG on the bench (`FG_BENCH.md`).
 
-Each is the picture made from nothing, to the byte. `--tfggen` makes every picture both ways, and
-`--tcadencemade` makes four pictures of one pair through the frame maker. The renderer times the
-first picture of a pair and counts that time for each, so the later ones finish sooner than it
-plans.
+**What EchoFG costs.** Part of its work is the pair's and not a picture's: the match errors, the
+vectors carried onto the picture before, and the floor its grain matching measures. It is done once,
+for the first picture made between two drawn ones, and kept for the others: the frame generation
+makes two pictures a pair at 24 fps on 60Hz, and four or five at 120Hz. In December 2026 its passes
+were gone over one by one. On the RTX 4060, the GPU's time for the first picture of a pair and for
+each after it (`--tfggen`, the film at 1080p, three pictures a pair):
+
+| | before | since |
+|---|---|---|
+| 1080p, SDR | 0.84 and 0.53 ms | 0.33 and 0.24 ms |
+| 1080p, HDR | 1.55 and 1.15 ms | 0.46 and 0.28 ms |
+
+At 2160p the pair's passes and a picture's take 2.9 ms where they took 4.5, and a picture after the
+first 1.8 where it took 2.0 (`--tcadencemade`). The pictures are the same, or 0.03 to 0.05 dB nearer
+the film's own: an HDR picture is turned to the SDR view its matching works on once, and not at each
+of ten samples a pixel; the grain's floor is measured on points its cells share; what looked for
+marks that were never there is gone; its vectors come one a cell, which is all it made of them, 31 MB
+less at 2160p; and Optical Flow's, one for 8 x 8 pixels at 1080p, are worked on in cells of 4 at every
+size (EchoStorm's, one a pixel, keep cells of 2 up to 2560 pixels wide).
+
+The pair's work is asked for as soon as the picture is drawn, before the frame held from the
+interval before is even presented; RIFE is asked for its pictures at the same moment. The first
+picture made used to carry all of it, after the CPU had waited for both. Each picture is planned at
+its own cost, and the statistics' *Total* says the pair's.
+
+A picture made from what was kept is the picture made from nothing, to the byte: `--tfggen` makes
+every one both ways, and `--tcadencemade` makes four pictures of one pair through the frame maker.
 
 The first picture is made as the model is loaded, on the thread that loads it, and shown to nobody:
 made by the render thread for the film, it left that thread and the GPU late for the pictures after
@@ -3237,7 +3435,7 @@ for GPUs well above the 4060.
 - **Its session** is made on a thread of its own as the film starts, EchoFG making the pictures
   meanwhile. Across a cut nothing is made, as with the others. The hiccups' interpolated frame stays
   VFG's or EchoFG's.
-- **EchoFG keeps its own motion** under it, as *Motion vectors: For EchoFG* sets it, for the
+- **EchoFG keeps its own motion** under it, as *Motion vectors: EchoFG, OccFGv2* sets it, for the
   pictures it makes in RIFE's place, and the cut test its global motion: without them it found 24 to
   26 cuts in 40 s of the film, where EchoFG alone finds 12.
 - **The statistics** say *RIFE, else EchoFG* on the *Frame gen* line, and on a line *RIFE* under it
@@ -3272,7 +3470,7 @@ not let what it costs be published: the statistics give it on the PC. The tools 
 once a picture for everything that wants it (*Optical Flow, once*), at the film's size and scaled
 to the screen: the bench found the motion measured before the enlargement as good as measured
 after, and the cleaning DLSS SR is given cost a picture made 0.9 dB. Where Optical Flow does not
-run, EchoFG measures the pair itself with EchoStorm's estimate. *For EchoFG*, in the same tab's
+run, EchoFG measures the pair itself with EchoStorm's estimate. *EchoFG, OccFGv2*, in the same tab's
 *Motion vectors*, can ask for the camera model's vectors with the raw ones given back (*Camera +
 raw, Edge Aegis*) or for EchoStorm's instead; nothing measured better than Auto over the whole
 picture (the table under *Optical Flow, once*).
@@ -3285,17 +3483,24 @@ Flow was measured for it alone there, 2.3 ms a picture on the whole of one at 10
 no time left to be made before its refresh shows the drawn picture nearer it too.
 
 **A generator that cannot keep up** is left for the next one down, VFG's model below the one asked
-for, to the low one, then EchoFG: when an interval's pictures take longer than nine tenths of it --
-the high model above, known as soon as it is loaded -- or when one picture in eight had no time over
-some five seconds at 60Hz. The statistics name the model that was too slow. One in twenty was enough
-until then, and the first picture of an interval had too little of it at 60Hz (below): VFG's medium
-model with its motion on 800 lines, under FSRCNNX 16 AR and RTX Video HDR full screen at 4K, was
-given up after 8 s for the low one, 63 pictures of 241 short by 0.1 to 0.5 ms, and the high one
-took 15 s to go through the medium to the low with hardly a picture made meanwhile. Since, the medium
-makes every one it is asked for, 1506 refreshes of 1506 with a frame of their own, and the high one
-is the medium after 0.9 s. Each picture is asked for a frame, some two refreshes, the frames waiting
-in the swap chain and a picture's making earlier, so that it is there before the first refresh after
-the one before it.
+for, to the low one, then OccFGv2, then EchoFG: when an interval's pictures take longer than
+nine tenths of it -- the high model above, known as soon as it is loaded -- or when one picture in
+eight had no time over some five seconds at 60Hz. One whose refresh had gone by before it could be
+asked for counts too (since 3.6): a GPU kept busy enough loses them all there, none was ever made short,
+and nothing was left for a cheaper one. In MPC-HC at 4K, the GPU given 115 copies of a 4K picture with
+each of the film's (`MPCVR_GPU_STALL=1,115`), VFG's medium model gives way to the low one, to OccFGv2 and
+to EchoFG in 22 seconds. EchoFG has no time either there, and the film then loses one picture in five that
+it does not lose with the frame generation off. The statistics name the model that was too slow.
+OccFGv2 is left for EchoFG by the count alone: where one picture in eight has no time, until the
+picture's size or the setting changes. One in twenty was enough for VFG until then, and the first
+picture of an interval had too little of it at 60Hz (below): VFG's medium model with its motion on
+800 lines, under FSRCNNX 16 AR and RTX Video HDR full screen at 4K, was given up after 8 s for the
+low one, 63 pictures of 241 short by 0.1 to 0.5 ms, and the high one took 15 s to go through the
+medium to the low with hardly a picture made meanwhile. Since, the medium makes every one it is
+asked for, 1506 refreshes of 1506 with a frame of their own, and the high one is the medium after
+0.9 s. Each picture is asked for a frame, some two refreshes, the frames waiting in the swap chain
+and a picture's making earlier, so that it is there before the first refresh after the one before
+it.
 
 **A change of the screen's mode is not the GPU's fault.** The target changed while a film plays,
 the player's own mode or HDR switched on hold the presentation for a moment, and the schedule then
@@ -3356,8 +3561,8 @@ same two now.
 own. The frame generation then stands aside: no motion is measured for it, no picture kept, no
 model loaded, no sample asked for earlier, and the statistics' *Frame gen* line says *nothing to
 make* with the two rates. A hiccup owed there -- the target 24 and a 23.976 fps film, one every
-42 s -- is interpolated too, as *Otherwise, an interpolated frame (VFG, else EchoFG)* does it, whatever
-the Presentation tab's two boxes say.
+42 s -- is interpolated too, as *Otherwise, an interpolated frame* does it but by the generator chosen
+here, whatever the Presentation tab's two boxes say.
 
 **Some frames wait in the swap chain.** The pictures made between two drawn ones need the second
 drawn, and the render thread is free to draw it once it has presented the next to last frame of the
@@ -3462,7 +3667,7 @@ film's picture, and a list for each step that takes the vectors, its best measur
   vectors with the trust only they carry, which it was measured with;
 - *For DLAA*, the Picture cleaner's and DLSS SR's where it enlarges nothing: *Auto (Camera,
   strict)*, *Camera* or *Raw* (*The DLAA Picture cleaner*);
-- *For EchoFG*, the frame generation's and the hiccups' made pictures: *Auto (Raw)*, Optical Flow
+- *EchoFG, OccFGv2*, the frame generation's and the hiccups' made pictures: *Auto (Raw)*, Optical Flow
   as it comes or EchoStorm where it does not run; *Camera + raw, Edge Aegis*; *EchoStorm*;
   *EchoStorm, Edge Aegis*.
 
@@ -3485,7 +3690,7 @@ vectors' on every scene of `--tstab`. EchoFG on cleaned vectors (`--tfgmotion`):
 film at 1080p either way, where the raw vectors give 38.33, 34.44 and 34.45 with one picture in
 four played, 37.11 at 4K either way; on the bench's scenes, whose motion is known, its vectors
 are off by 0.194 pixel against 0.183 at 1080p and by 0.227 against 0.244 at 4K; its pair
-measured costs 1.50 ms of GPU at 1080p against 1.32. So *For EchoFG* offers neither alone, only
+measured costs 1.50 ms of GPU at 1080p against 1.32. So *EchoFG, OccFGv2* offers neither alone, only
 the camera field with the raw vectors given back (*Camera + raw, Edge Aegis*). *Cleaned*, the
 global motion as a translation, was in the lists until then: the camera model is as good or
 better for every step it was measured for.
@@ -3547,7 +3752,7 @@ nothing better, which is the rule Auto keeps.
 matching the two pictures again with the vectors of its neighbours, checked against the vectors
 measured the other way round, and a pixel whose vector still matches badly or does not come back
 takes the vector of the nearest pixel of most alike colour that holds. Veyra runs it on Optical
-Flow's vectors; here *For EchoFG* offers it on EchoStorm's, *EchoStorm, Edge Aegis* (a box of its
+Flow's vectors; here *EchoFG, OccFGv2* offers it on EchoStorm's, *EchoStorm, Edge Aegis* (a box of its
 own under the list until December 2026), and on Optical Flow's in *Camera + raw, Edge Aegis*,
 below, for the frame generation's pictures and the hiccups' interpolated frames alike. On
 EchoStorm's the frame maker measures the pair both ways, from nothing each time, and runs the two
@@ -3581,7 +3786,7 @@ took 6.0 ms at 1080p for 1.4 in SDR.
 
 ### Camera + raw, Edge Aegis
 
-*Camera + raw, Edge Aegis*, in *For EchoFG* (December 2026), gives EchoFG the camera
+*Camera + raw, Edge Aegis*, in *EchoFG, OccFGv2* (December 2026), gives EchoFG the camera
 model's field (*The camera model*) with Optical Flow's raw vector taken back a pixel at a time
 where it matches the picture before better, and runs Edge Aegis on that, checked against Optical
 Flow's vectors the other way round. The camera field keeps a background in one piece under grain;
@@ -3718,7 +3923,7 @@ One thing resizes the picture: DLSS Super Resolution if it is ticked, the video 
 | Video Super Resolution | Off | The driver's Super Resolution (NVIDIA RTX, or Intel UHD 610 and later) while the video processor enlarges, for sources up to the size chosen. Needs the processor resizing, every format ticked on the Source tab, Windows 10, Direct3D 11 and the 64-bit filter. Greyed while DLSS SR or the chroma replacement is on. With DLSS 5 NR it runs after the network on a 4:2:0 picture, halving the colour resolution again. Deblocking and Debanding (Detail tab) step aside on the films it takes |
 | Upscaling | Jinc2m | Enlarges when the shaders resize. ArtCNN C4F16 DS, Anime4K CNN x2 M AR, RAVU-zoom and the four FSRCNNX entries enlarge the luma with a network; AR holds what it invented to the range the source covers. Ordered best first, each entry keeping its own number. The networks need Direct3D 11; Catmull-Rom stands in elsewhere and while DLSS SR is enlarging |
 | Use a lighter filter for small enlargements | off, Jinc2m | Under 5 % on both sides, a slightly cropped 4K film on a 4K screen for instance, the method in the list beside it is used instead: a network costs as much there as for a large enlargement, for nothing visible. The statistics name the method really in use |
-| Downscaling | Hamming | Reduces when the shaders resize. Ordered best first (`--tdownscale`, see *Spline36, and what a downscaler is for*): Lanczos, Bicubic sharp and Spline36 are close |
+| Downscaling | Spline36 | Reduces when the shaders resize. Ordered best first (`--tdownscale`, see *Spline36, and what a downscaler is for*): Lanczos and Spline36 are close, Bicubic sharp behind them |
 | Use DLSS Super Resolution for upscaling | off | Enlarges with DLSS Super Resolution, in place of the video processor and of the Upscaling method, which greys; it cleans grain and compression noise too. Up to 4 times; the Upscaling method finishes a larger enlargement. Works with or without DLSS 5 NR. Experimental (see *DLSS Super Resolution*): moving subjects can still shimmer on grainy film. Greyed while the Picture cleaner (Detail tab) is on, and in the 32-bit filter, which has no DLSS |
 | Also run when no enlarging is needed (DLAA) | off | DLSS runs on a picture already at the screen's size, rebuilding it without enlarging it, and on a larger one once the *Downscaling* method has brought it to the screen's size. A whole pass at the output size: 70 ms a frame at 4K on an RTX 3050, 14 ms at 1080p; 7.7 ms at 2560x1440 after the downscaler on an RTX 4060. Needs *Use DLSS Super Resolution* |
 | Preset | Automatic | DLSS Super Resolution's model: J and K are DLSS 4's, L and M DLSS 4.5's; Automatic lets DLSS choose for the ratio. Applies on the next picture. The Picture cleaner on the Detail tab has its own |
@@ -3731,8 +3936,8 @@ until the Picture cleaner took them to the Detail tab; a line in the box says wh
 
 | Setting | Default | What it does |
 |---|---|---|
-| Deblocking | Off | Takes out the 8x8 blocks and the ringing of MPEG-2 and XviD-like sources, on the decoded planes before anything converts or resizes the picture. *PP7 (light)* or *SPP (for a powerful GPU)*, which takes the blocks out further and keeps more of the picture for three times the GPU time. See *Deblocking and debanding*. Progressive video. Steps aside on a film RTX Video Super Resolution takes, and the line under the two says so; until December 2026 it greyed as soon as Super Resolution was chosen. Greyed without Direct3D 11 |
-| Strength | 3 | Five levels, each made for one strength of damage, for each method: level 3 for MPEG-2 at quantizer 8. Greyed while Deblocking is Off |
+| Deblocking | Off | Takes out the 8x8 blocks and the ringing of MPEG-2 and XviD-like sources, on the decoded planes before anything converts or resizes the picture. *Neural Deblock*, a network, the one for H.264, HEVC and AV1 short of bits, whose flat patches lie on no grid: it takes them out and keeps the detail; *Grid Deblock (DVD, XviD, DivX)*, which touches nothing where the picture shows no grid; *PP7 (soft)* and *SPP (soft)*, which soften the picture with its blocks. See *Deblocking and debanding*. Progressive video. Steps aside on a film RTX Video Super Resolution takes, and the line under the two says so; until December 2026 it greyed as soon as Super Resolution was chosen. Greyed without Direct3D 11 |
+| Strength | 3 | Five levels, each made for one strength of damage, for each method: level 3 for MPEG-2 at quantizer 8, and for the network a film neither hardly damaged nor ruined. Greyed while Deblocking is Off |
 | Debanding | off | Smooths the steps compression leaves in gradients, on the decoded planes. Same conditions as Deblocking |
 | Strength | 3 | Five levels; see *Deblocking and debanding*. Greyed while Debanding is off |
 | Sharpening: Method | Off | *Adaptive-Sharpen*, *Unsharp + Clamp* or *AMD CAS*, run after the resize, so it also reaches a film already at the screen's size. See *Sharpening* for what each is worth. Needs Direct3D 11 |
@@ -3765,20 +3970,20 @@ until the Picture cleaner took them to the Detail tab; a line in the box says wh
 | Local tone | 0.30 | Low on purpose: the local terms amplify frame-to-frame variation |
 | Detail | 0.50 | Fine detail added by the network |
 | Skin detail | 0.90 | −1.00 to 2.00. On the skin Auto mask finds; greyed while it is off |
-| Working size | 100 % | 50–100 %, in steps of 5. See *A working size below the picture's*: the network runs on the picture reduced, and its change is carried back onto the picture. Taken on Apply, which starts the network again. Registry `DlssNRWorkingScale` |
+| Working size | Auto | 50–100 %, in steps of 5, and Auto: the largest of them that loses no picture on this card and this film, found in its first seconds; 100 % without render ahead. Until December 2026 the default was 100 %. See *A working size below the picture's*: the network runs on the picture reduced, and its change is carried back onto the picture. Taken on Apply, which starts the network again. Registry `DlssNRWorkingScale`, 0 for Auto, which an older build reads as 100 |
 
 **Default** on this tab resets the tuning: Style, Preset, Auto mask, the four sliders under them,
-the stabilizer, *Apply after upscaling*, on the Scaling tab the DLSS SR preset and DLAA, and on
+the working size (Auto), the stabilizer, *Apply after upscaling*, on the Scaling tab the DLSS SR preset and DLAA, and on
 the Detail tab the Picture cleaner's preset and *Run it after DLSS 5 NR*. It leaves alone whether
 DLSS 5 NR, DLSS SR and the Picture cleaner are on and where the cleaner runs, the toggle key, both
-DLL paths, the working size, which is what the card can carry, and the Motion vectors lists.
+DLL paths and the Motion vectors lists.
 
 ### HDR
 
 | Setting | Default | What it does |
 |---|---|---|
 | Prefer Dolby Vision over PQ and HLG | off | For a file that carries Dolby Vision and an HDR10 or HLG layer: the Dolby Vision layer is played, adapted to the output. Dolby Vision is processed whole by the shaders, without the video processor (see *The exception: Dolby Vision*). Off, the HDR10 or HLG layer is played |
-| HDR output | Passthrough (Windows 10 and later) | *Passthrough* sends HDR video unchanged and the display tone maps it. *Tone map* adapts it to the peak in *Nits* and outputs HDR: ACES, Reinhard, Hable, Mobius, BT.2390, or Spline, the curve of the SDR conversion's *Metadata* method brought to the display's peak. *Off (SDR)* outputs SDR. Needs Windows 10, Direct3D 11 and an HDR display with Windows HDR on, or allowed to turn on below. RTX Video HDR needs Passthrough or a tone map method |
+| HDR output | Passthrough (Windows 10 and later) | *Passthrough* sends HDR video unchanged and the display tone maps it. *Tone map* adapts it to the peak in *Nits* and outputs HDR: Spline, the curve of the SDR conversion's *Metadata* method brought to the display's peak, ACES, Reinhard, Hable, Mobius or BT.2390. Spline and BT.2390 leave ordinary white where it is; ACES takes the 203 nits of a film mastered at 4000 down to 36 on an 800-nit display, by its formula. Until December 2026 ACES came first. *Off (SDR)* outputs SDR. Needs Windows 10, Direct3D 11 and an HDR display with Windows HDR on, or allowed to turn on below. RTX Video HDR needs Passthrough or a tone map method |
 | Nits | 1000 | The display's real peak, 100 to 10000, for the tone mapping methods |
 | Measured peak | off | The tone mapping takes the content's peak from each picture, measured on the GPU and smoothed over a few seconds, instead of the one the file carries (MaxCLL), for every method: for files whose metadata is missing or wrong. Needs a tone map method. The statistics add an `HDR measured` line, the brightest of the last picture measured and the peak used; the measurement's time is in Finish |
 | Dolby Vision | ST 2094-10 | For Dolby Vision with dynamic metadata, while a tone map method is chosen. *ST 2094-10* is Dolby Vision's own curve, scene by scene from the metadata, whatever the method above; *Same as HDR* is the method above. Up to upstream 0.10.9 only BT.2390 turned into ST 2094-10, so a film tone mapped with another method now changes unless this is set to *Same as HDR* |
@@ -3814,14 +4019,14 @@ See *Frame generation*. Direct3D 11 and render ahead.
 
 | Setting | Default | What it does |
 |---|---|---|
-| Pictures made by | Off | *Auto*: NVIDIA VFG where its runtime is installed and the GPU takes it, EchoFG elsewhere. *NVIDIA VFG*: VFG alone, nothing where it cannot run. *EchoFG*: on any card. *RIFE (EchoFG when late)*: the RIFE network, for GPUs well above an RTX 4060, from its own zip, 64-bit only; each picture it has not made by its refresh is EchoFG's (*RIFE*, under *Frame generation*). With any of them on, the Presentation tab's two hiccup boxes are greyed: the hiccups are interpolated. Registry `FrameGen` |
-| VFG model | Medium | *Low*, *Medium*, *High*: NVIDIA VFG's model, with *Auto* or *NVIDIA VFG*, and with the frame generation off for the hiccups' interpolated frame (*Otherwise, an interpolated frame (VFG, else EchoFG)*); 64-bit only. On the film at 1080p, RTX 4060: 38.44 dB for 1.1 ms of GPU a picture, 38.85 for 4.4 ms, 38.93 for 31.6 ms. When the GPU has no time for it, the renderer takes the one below, then EchoFG, and the statistics say so. Registry `FrameGenVfgQuality` |
+| Pictures made by | Off | *Auto*: NVIDIA VFG where its runtime is installed and the GPU takes it, OccFGv2 elsewhere. *NVIDIA VFG*: the same, but nothing where it cannot run. *OccFGv2*: on any card, less of a trail behind what moves than EchoFG, for five times its cost at 1080p and twice at 4K. *EchoFG*: on any card, the lightest. Too slow for the GPU, VFG gives way to OccFGv2, and OccFGv2 to EchoFG. *RIFE (EchoFG when late)*: the RIFE network, for GPUs well above an RTX 4060, from its own zip, 64-bit only; each picture it has not made by its refresh is EchoFG's (*RIFE*, under *Frame generation*). With any of them on, the Presentation tab's two hiccup boxes are greyed: the hiccups are interpolated. Registry `FrameGen` |
+| VFG model | Medium | *Low*, *Medium*, *High*: NVIDIA VFG's model, with *Auto* or *NVIDIA VFG*, and with the frame generation off for the hiccups' interpolated frame (*Otherwise, an interpolated frame (VFG, else OccFGv2)*); 64-bit only. On the film at 1080p, RTX 4060: 38.44 dB for 1.1 ms of GPU a picture, 38.85 for 4.4 ms, 38.93 for 31.6 ms. When the GPU has no time for it, the renderer takes the one below, then OccFGv2, then EchoFG, and the statistics say so. Registry `FrameGenVfgQuality` |
 | Target framerate | Screen's own | 24 to 240 fps: the screen is put in that rate as the film starts and back three seconds after it is closed, and every refresh has its picture; a display mode the player asks for meanwhile is given that rate instead. A screen without it: its slowest multiple, or left as it is. *Screen's own* leaves it alone. Registry `FrameGenTarget`, 0 for the screen's own |
 | Motion vectors resolution | Auto | 1/4, 1/3, 1/2, 2/3, Full or Auto: the fraction of the film's picture Optical Flow measures the motion on, once a picture, for DLSS 5 NR, DLSS SR, the DLAA Picture cleaner and EchoFG; that NVIDIA VFG's low and medium models measure their own on; and that EchoStorm takes on the pair EchoFG is given, at the pictures' size, half or a quarter, whichever has at least those lines (*EchoStorm's size*). Auto is as fine as the finest of those that run asks for (*Optical Flow, once*), VFG's 540 lines, and EchoStorm's own rule. Called *Optical Flow resolution* until December 2026. Was DLSS 5 NR's own, on its working picture; the saved value is kept and means the film's picture now. Applies on the next picture. Registry `DlssNRFlowDivider` |
 | Motion vectors: For DLSS SR | Auto (Camera) | The vectors DLSS Super Resolution takes as it enlarges. *Auto (Camera)*: each block drawn to the global motion found on blurred frames as a camera moves, unless it moves on its own (*The camera model*). *Raw*: Optical Flow as it comes, which made DLSS SR shimmer more (*DLSS Super Resolution*). Both leave the picture on a cut. Greyed without DLSS SR. Registry `MotionForDlssSR`, 0 *Auto*, 1 *Raw* |
 | Motion vectors: For DLSS 5 NR | Auto (Camera) | The vectors DLSS 5 NR's network takes, *Auto (Camera)* or *Raw*: with the first it shimmers less (*Temporal stabilizer*, the vectors to the network). Its stabilizer always takes the raw ones. Greyed without DLSS 5 NR. Registry `MotionForDlssNR`, 0 *Auto*, 1 *Raw* |
 | Motion vectors: For DLAA | Auto (Camera, strict) | The vectors the Picture cleaner takes, and DLSS SR where it enlarges nothing (its DLAA box). *Auto (Camera, strict)*: the camera model's, a block keeping a motion of its own only where it matches the two frames at least twice as well as the global motion (*Its vectors*). *Camera*, *Raw*: as for DLSS SR. Greyed without either. Registry `MotionForDlaa`, 0 *Auto*, 1 *Raw*, 2 *Camera* |
-| Motion vectors: For EchoFG | Auto (Raw) | What the frame generation's and the hiccups' made pictures stand on; NVIDIA VFG measures its own. *Auto (Raw)*: Optical Flow raw where it runs, EchoStorm elsewhere. *Camera + raw, Edge Aegis*: better edges under heavy grain (its own section). *EchoStorm*, *EchoStorm, Edge Aegis*: EchoFG's own estimate on the pair, with Edge Aegis or without (*Edge Aegis*). Registry `MotionForMade`, 0 *Auto*, 5 *Camera + raw, Edge Aegis*, 3 *EchoStorm*, and 3 with `MotionEdgeAegis` 1 for *EchoStorm, Edge Aegis*, as older builds read it; 1, 2 and 4, entries no longer offered, are read as *Auto* |
+| Motion vectors: EchoFG, OccFGv2 | Auto (Raw) | What the frame generation's and the hiccups' made pictures stand on; NVIDIA VFG measures its own. *Auto (Raw)*: Optical Flow raw where it runs, EchoStorm elsewhere. *Camera + raw, Edge Aegis*: better edges under heavy grain (its own section). *EchoStorm*, *EchoStorm, Edge Aegis*: EchoFG's own estimate on the pair, with Edge Aegis or without (*Edge Aegis*). Registry `MotionForMade`, 0 *Auto*, 5 *Camera + raw, Edge Aegis*, 3 *EchoStorm*, and 3 with `MotionEdgeAegis` 1 for *EchoStorm, Edge Aegis*, as older builds read it; 1, 2 and 4, entries no longer offered, are read as *Auto* |
 | Motion vectors: Edge Aegis at half resolution on 4K sources | on | Edge Aegis on a picture more than 2560 wide at half its size, the vectors brought back, with either entry that has it: the same picture under *Camera + raw, Edge Aegis* for two thirds of the time, a better one on EchoStorm's for a third (*Edge Aegis*). Registry `MotionEdgeAegisHalf` |
 
 ### Presentation
@@ -3836,7 +4041,7 @@ See *Frame generation*. Direct3D 11 and render ahead.
 | Render ahead: a refresh chosen for each picture | on | See *Render ahead* and *A refresh chosen for every picture*. Gives every picture a refresh chosen in advance, and starts each early enough for it. Needs Direct3D 11, and the flip model for the first of the two. Registry `DlssRenderAhead` |
 | *Frame pacing workarounds*, greyed with render ahead off: | | |
 | Hide the cadence hiccup at a scene change | off | See *Cadence slips: on a scene cut, or a picture made between two*. The refresh a film at 23.976, 29.97 or 59.94 fps owes a screen at 60Hz every few seconds -- two pictures in a row held three refreshes at 23.976 -- waits for the next change of shot, where it is not seen. It runs only where such hiccups come often: 23.976, 29.97 and 59.94 fps at 60Hz (and 120 or 144Hz), 23.976 fps on a 24Hz mode and 24 fps on 23.976Hz; elsewhere nothing is copied or measured and the statistics have no *Hiccups* line. Called *Hide the 60Hz hiccup on scene changes* until December 2026. Registry `CadenceSlips` 1 |
-| Otherwise, an interpolated frame (VFG, else EchoFG) | off | When no change of shot comes in time, the refresh added shows a frame made between the two pictures: NVIDIA VFG's where it runs, with the Frame generation tab's *VFG model*, stepped down before the first hiccup where it has no time for a refresh, high to medium to low, then EchoFG; EchoFG's otherwise, and for a hiccup VFG has no time for, on the motion *For EchoFG* gives it. See *NVIDIA VFG's, since December 2026*. Needs the box above, and Direct3D feature level 11_1. Called *Otherwise, show an interpolated frame (EchoFG)* until December 2026. Registry `CadenceSlips` 2 |
+| Otherwise, an interpolated frame (VFG, else OccFGv2) | off | When no change of shot comes in time, the refresh added shows a frame made between the two pictures: NVIDIA VFG's where it runs, with the Frame generation tab's *VFG model*, stepped down before the first hiccup where it has no time for a refresh, high to medium to low; OccFGv2's otherwise, and for a hiccup VFG has no time for, then EchoFG's where OccFGv2 has none either, on the motion *EchoFG, OccFGv2* gives it. See *NVIDIA VFG's, since December 2026*. Needs the box above, and Direct3D feature level 11_1. Called *Otherwise, show an interpolated frame (EchoFG)* until December 2026. Registry `CadenceSlips` 2 |
 | Windows 23Hz stutter: rebuild the swap chain | on | See *A swap chain that starts skipping flips*. A bug of Windows' graphics kernel, which after a while at 23.976Hz holds every picture to 1/23 s: the swap chain is rebuilt when pictures ready in time are shown late. Unticked, the stutter stays as Windows leaves it. Registry `SwapChainRenew` |
 | Show statistics | off | The statistics over the picture; Ctrl+J in MPC-HC |
 | Size | Fixed size | Whether the statistics keep their size or grow with the window. Out of the presets since December 2026, as the rest of this tab |
@@ -3991,8 +4196,8 @@ steps work in.
 | Scaling | From what size to what size, and what does it, with all it costs: the processor's second turn after DLSS 5 NR or the Picture cleaner, DLSS SR, or an mpv prescaler, each with the resize shader that finishes the job; under DLSS SR a *motion* line only when it was given no vectors, and why. `SuperResolution*` when the driver's Super Resolution runs, and `(No Super Resolution when chroma by shaders)` when it was asked for on a 4:4:4 picture. When the processor resized in its own step, a time here is only the resize shader copying the picture to its place -- a film with black bars, or one in a window -- and the line says `placed by the shaders`: 0.5 ms for a 2.39:1 film on a 4K screen, which is not Super Resolution's (that is in the processor's time). With *DLSS SR* ticked and not enlarging, a sub-line says why |
 | DLAA | *Apply DLAA Picture Cleaner*: DLSS's DLAA, its mode, its preset and the size it runs at; its vectors are on the *Motion* step. Where it runs: before the *Scaling* step at the film's size, or after it at the size the picture is shown at; before DLSS 5 NR on the same side, or after it with *Run it after DLSS 5 NR*. Asked for and not running, it says why |
 | Finish | What runs at the size the picture is shown at: a correction, the tone mapping, the sharpening and its level, the player's shaders, the dither |
-| Cadence | With *Hide the cadence hiccup at a scene change*: the picture copied out of the back buffer and measured for a scene change, every picture while a hiccup may come. Under it, *VFG* or *EchoFG* is the interpolated frame (*Otherwise, an interpolated frame (VFG, else EchoFG)*), VFG with its model: VFG's time a low one of its last nine, EchoFG's the median of its last five times on the GPU, each brought to the GPU's clock of the moment, and not in the total, since it is made every few seconds and not for every picture. The motion it stands on, where it is measured on the pair, is on the *Motion* step; the two together decide whether one is made |
-| Frame gen | With *Frame generation*: who makes the pictures (VFG and its model, the one left as too slow for this GPU, or EchoFG and why not VFG, or *RIFE, else EchoFG*, and under it a line *RIFE*: its model, and of the pictures it was asked for how many it made in time, how many came late and how many it had no time for), the target, *every refresh* without one or *no N Hz mode* on a screen that has none for it, and what one picture made costs the GPU, not in the total; their motion is on the *Motion* step, and EchoFG's time here is the picture alone. Under it, how many were made; how many shown as the drawn picture nearer them, for a cut (`cuts`) and for want of time (`no time`); how many `skipped`, their refresh past already; and *screen*, the display mode the player asked for and was given the target's rate instead of. Where the film is on the screen against its time is *On screen*'s. On a screen no faster than the film, *nothing to make* and the two rates |
+| Cadence | With *Hide the cadence hiccup at a scene change*: the picture copied out of the back buffer and measured for a scene change, every picture while a hiccup may come. Under it, *VFG*, *OccFGv2* or *EchoFG* is the interpolated frame (*Otherwise, an interpolated frame (VFG, else OccFGv2)*), VFG with its model: VFG's time a low one of its last nine, the others' the median of their last five on the GPU, each brought to the GPU's clock of the moment, and not in the total, since it is made every few seconds and not for every picture. The motion it stands on, where it is measured on the pair, is on the *Motion* step; the two together decide whether one is made |
+| Frame gen | With *Frame generation*: who makes the pictures (VFG and its model, the one left as too slow for this GPU, or OccFGv2 or EchoFG and why not VFG or OccFGv2, or *RIFE, else EchoFG*, and under it a line *RIFE*: its model, and of the pictures it was asked for how many it made in time, how many came late and how many it had no time for), the target, *every refresh* without one or *no N Hz mode* on a screen that has none for it, and what one picture made costs the GPU, not in the total; their motion is on the *Motion* step, and EchoFG's time here is the picture alone. Under it, how many were made; how many shown as the drawn picture nearer them, for a cut (`cuts`) and for want of time (`no time`); how many `skipped`, their refresh past already; and *screen*, the display mode the player asked for and was given the target's rate instead of. Where the film is on the screen against its time is *On screen*'s. On a screen no faster than the film, *nothing to make* and the two rates |
 
 Each time is the mean of the last 32 pictures, measured on the GPU with timestamps read back
 later, never waited for, and only while the statistics are shown. A step whose text does not
@@ -4125,7 +4330,7 @@ falls and those pixels get the network's output for that picture alone. The clam
 mistake within the local range of the effect.
 
 **Memory.** ~500 MB of VRAM at 1080p for DLSS, more at higher resolutions, plus a 159 MB
-module resident while the session is up. The stabilizer adds about 95 MB at 1080p and 375 MB
+module resident while the session is up. The stabilizer adds about 62 MB at 1080p and 242 MB
 at 2160p, plus what the Optical Flow engine allocates.
 
 **Cost.** Two CPU stalls per frame for the cross-device synchronisation, plus the network
@@ -4210,6 +4415,7 @@ dlssnr_harness.exe --tflow        NVIDIA Optical Flow: direction, units, accurac
 dlssnr_harness.exe --tstab        the post-DLSS stabilizer variants on real pictures, and the vectors the network
                                   is given: the shimmer, a moving object itself and the trail it leaves
 dlssnr_harness.exe --tstabport    the filter's stabilizer class against those passes, redraws included
+dlssnr_harness.exe --tstabsharp   the stabilizer's history read by a bilinear or by Catmull-Rom, on the network's own output (--clip <in.yuv> <w> <h> <first> <n>: on a film)
 dlssnr_harness.exe --tstabbench   what the stabilizer costs at 1080p and 2160p, at each Optical Flow divider,
                                   with the network's cleaned vectors and without
 dlssnr_harness.exe --tnrscale     DLSS 5 NR at a working size: each way of carrying its change back, and the cost
@@ -4340,10 +4546,12 @@ mpc-hc64.exe film.mkv
 python pacing_report.py C:\temp\pacing.csv [--skip 3] [--rows 40] [--plot]
 ```
 
-The report says, for each stretch between two seeks: the screen's real period and the clock's
-rate against the performance counter; on which refresh each picture was shown and how many
+The report says, for each stretch between two seeks: how the pictures went on the screen -- put
+together with the desktop, on a plane of their own, flipped -- and when that changed; the screen's
+real period and the clock's rate against the performance counter; on which refresh each picture was shown and how many
 were shown a refresh too long or not at all, with the times; how long after its own time each
-reached the screen; where in a refresh `Present` was called and how long it took to return.
+reached the screen; where in a refresh `Present` was called, how long after the moment chosen for
+it, and how long it took to return; and how many pictures were presented and never seen.
 Every figure in *A refresh chosen for every picture* comes from it.
 
 The same line says whether DLSS 5 NR and DLSS Super Resolution really ran on the picture,
@@ -4378,9 +4586,13 @@ evaluation of DLSS 5 NR give up (see *An evaluation that fails*).
 
 The first note of a trace is the swap chain: its size, how many buffers it has and whether it
 is exclusive. `MPCVR_SWAPCHAIN_BUFFERS=n` forces that count (see *A refresh chosen for every
-picture*). `MPCVR_SWAPCHAIN_RENEW=0` leaves flips the system holds back as they are, with a note
+picture*), `MPCVR_PRESENT_INTERVAL=1` has a picture wait for the one before it, and
+`MPCVR_GPU_STALL=<pictures>,<copies>` holds the GPU up every so many pictures (*A refresh the system
+misses*, there). `MPCVR_SWAPCHAIN_RENEW=0` leaves flips the system holds back as they are, with a note
 each time the swap chain would have been renewed (see *A swap chain that starts skipping
-flips*), for as long as the system's own tools need them to last. `MPCVR_DWM_KEEPALIVE=0`
+flips*), for as long as the system's own tools need them to last, and `MPCVR_FLIP_HOLD=<pictures>`
+holds one back every so many pictures until it has been renewed: 24 or 25 at 23.976Hz is what the
+system does there, without the half hour it takes to come to it. `MPCVR_DWM_KEEPALIVE=0`
 leaves DWM to compose when it likes in a window (see *Why the times went astray*).
 
 With the hiccup hidden on scene changes, a picture's flags say whether it was a slip taken on a cut, a forced
@@ -4388,7 +4600,7 @@ one, or a picture made for one (written on a line of its own, at its own time be
 and whether the slips' detector called it a cut; its cut columns hold that detector's measures
 when DLSS Super Resolution's own does not run. `pacing_report.py` counts the slips of a 3:2
 cadence and how each was taken. `MPCVR_CADENCE_NOCUT=1` traces what the detector says and takes
-no slip on it, so that every slip is forced and, with *Otherwise, an interpolated frame (VFG, else EchoFG)*,
+no slip on it, so that every slip is forced and, with *Otherwise, an interpolated frame (VFG, else OccFGv2)*,
 covered by one;
 `MPCVR_CADENCE_DUMP=<folder>` keeps the first six made pictures (see *Cadence slips*).
 
@@ -4530,8 +4742,13 @@ playback_test.exe --chroma <png> --size 1920x800 --upscale [--ewa]   the same en
 playback_test.exe --chroma10 <png> the same in 10 bits: P010 against Y410 (--interlaced: who converts)
 playback_test.exe --clean <png>   the picture coded as MPEG-2 intra blocks, deblocked by each path (--clean10: P010)
 playback_test.exe --file <film> --deblock 3 --deband 2   a real film with the artifact removal at those levels (--spp: SPP)
-dlssnr_harness.exe --tclean       deblocking and debanding at their five levels, and their shaders against the reference
+dlssnr_harness.exe --tclean       the four deblockings and the debanding at their five levels, their shaders against the references, an undamaged picture to the bit
 dlssnr_harness.exe --tclean --study   the comparison the methods were chosen on (--ladder, --cost, --withnr: parts of it)
+dlssnr_harness.exe --tclean --netfilm <in.yuv> <w> <h> <level> <out.yuv>   a clip through the network, 8 bits in, 10 out
+dlssnr_harness.exe --tclean --files <clips.bin>   every method on clips.py's real clips; --net <x.net>: another network than the filter's
+python deblock_net\clips.py learn|judge|soft   the film clips the deblocking network learns on, and those that judge it (FFmpeg); soft: as television has them
+deblock_net\train.exe            the network's trainer, on the processor (train.cpp says how to build and call it); to_resource.py embeds what it makes
+dlssnr_harness.exe --warp ...     any suite that takes no NVIDIA card, on Direct3D's software device: exactness checked while the card is busy
 python clean_refs.py              real encodes and FFmpeg's filters on them, then --tclean --files clean_refs and --cambi
 dlssnr_harness.exe --tlogo        six logos laid over a film, found, fitted and taken out; the shaders against the reference
 dlssnr_harness.exe --tlogo --study   the comparison the hiding was made on, every logo through x264 too
@@ -4542,11 +4759,12 @@ playback_test.exe --toggle --gpu --hdr --switch   as a hardware decoder feeds it
 playback_test.exe --toggle --file <mkv> --seek 1740   a real film, split and decoded
 playback_test.exe --file <film> --cadence N   the cadence slips: 0 where they fall, 1 on a cut, 2 else made
 playback_test.exe --file <film> --peakcuts 0|1   the measured peak starts over at a cut or not (pacing_report.py --peak)
-playback_test.exe --nrscale 70 --nrscaleto 100   DLSS 5 NR's working size, and another taken while it plays
-playback_test.exe --file <film> --framegen N --fgtarget N   the frame generation (0 off .. 3 EchoFG, 5 RIFE), the screen put at N Hz for it
+playback_test.exe --nrscale 70 --nrscaleto 100   DLSS 5 NR's working size, and another taken while it plays; 0 is Auto
+playback_test.exe --file <film> --framegen N --fgtarget N   the frame generation (0 off .. 3 EchoFG, 5 RIFE, 6 OccFGv2), the screen put at N Hz for it
 playback_test.exe --file <film> --framegen 2 --vfgquality N   NVIDIA VFG's model, 0 low .. 2 high (--hz N: the screen at N Hz for the run)
 playback_test.exe --file <film> --framegen 3 --fgtarget 60 --playerhz N   N Hz asked for as a player does, the graph built: the mode the renderer gave, put back after
 playback_test.exe --file <film> --motionsr N --motionnr N --motiondlaa N --motionmade N --flowdivider N   the motion vectors of each list, Optical Flow's resolution (--edgeaegishalf 0|1, --nrstab N: the stabilizer)
+dlssnr_harness.exe --tfgmotion --fgocc2   the sources of motion with OccFGv2 making the pictures, and not EchoFG
 dlssnr_harness.exe --tfgmotion --fgvariants   Optical Flow run otherwise and the combined vectors, on the scenes and EchoFG on the film
 dlssnr_harness.exe --tfggen --fggens echo,riferender   RIFE as the filter runs it, against EchoFG (--fgsize 2160, --fgstep 4): its
                                   runtime beside the harness (MPCVR_RIFE_DIR), its model in models\rife; on TensorRT
@@ -4554,6 +4772,8 @@ dlssnr_harness.exe --tfggen --fggens echo,riferender   RIFE as the filter runs i
 python rife_convert.py <vs-mlrt's rife_v4.26.onnx> rife_v4.26_fp16_flow.onnx --fp16 --flow   the filter's RIFE model
 python tools\rife_folder.py       _bin\RIFE, the RIFE zip's folder: ONNX Runtime, DirectML, the C++ runtime, the model, the licences
 playback_test.exe --filter <ax>   any of the above with another build of the x64 filter
+playback_test.exe --chroma <png> --size 1280x720 --parity <folder> [--filter <ax>]   every choice that shows on a still picture, 117 of them, in a window off the desktop;
+                                 python parity_compare.py <one folder> <the other's>: two builds set side by side, picture by picture
 ```
 
 ---

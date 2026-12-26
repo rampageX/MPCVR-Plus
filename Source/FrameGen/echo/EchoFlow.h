@@ -20,6 +20,7 @@
 #include <d3d11.h>
 #include <initializer_list>
 #include <string>
+#include "../../GpuPass.h"
 
 class CEchoFlow
 {
@@ -54,8 +55,6 @@ public:
 	// RG16F at the frames' size, pixels, current -> previous; zero after a Forget.
 	ID3D11Texture2D* Motion() const { return m_out.pTex; }
 	ID3D11ShaderResourceView* MotionView() const { return m_out.pSrv; }
-	// The estimate before FlowFix, at the analysis size: for the harness's port check.
-	ID3D11Texture2D* Estimate() const { return m_motion.pTex; }
 	const std::wstring& Status() const { return m_status; }
 	UINT AnalysisScale() const { return m_scale; }
 	UINT AnalysisWidth() const { return m_lw[0]; }
@@ -71,13 +70,7 @@ private:
 	static constexpr int kGlobalRadius = 20;   // the whole picture's shift, tried within +-this at the smallest size
 	enum { Luma, Down, Global, Search, Median, Pixel, FixLuma, FixTiles, FixDecide, FixApply, ShaderCount };
 
-	struct Tex {
-		CComPtr<ID3D11Texture2D> pTex;
-		CComPtr<ID3D11ShaderResourceView> pSrv;
-		CComPtr<ID3D11UnorderedAccessView> pUav;
-		HRESULT Create(ID3D11Device* pDevice, UINT width, UINT height, DXGI_FORMAT format);
-		void Release() { pUav.Release(); pSrv.Release(); pTex.Release(); }
-	};
+	using Tex = CComputeTex;
 
 	// One pass: these views bound (the rest none), the constants, and unbound after.
 	void Run(ID3D11DeviceContext* pContext, int shader, std::initializer_list<ID3D11ShaderResourceView*> srvs,

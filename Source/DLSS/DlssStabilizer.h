@@ -24,7 +24,7 @@
 #include <string>
 #include "DX11Helper.h"
 #include "DlssOpticalFlow.h"
-#include "DlssPass.h"
+#include "GpuPass.h"
 #include "Motion/MotionStage.h"
 
 // CDlssStabilizer
@@ -116,14 +116,19 @@ public:
 	bool IsCreated() const { return m_width != 0; }
 
 	// Steadying only, at a working size, its motion given to Stabilize from a stage
-	// shared with others.
+	// shared with others. bPicture false: the steadied change alone (GetEffect), for whoever
+	// carries it onto another picture, and no GetResult.
 	HRESULT CreateSteadying(ID3D11Device* pDevice, UINT width, UINT height,
 		ID3D11InputLayout* pInputLayout, ID3D11VertexShader* pVertexShader,
-		ID3D11SamplerState* pSamplerPoint, ID3D11SamplerState* pSamplerLinear);
-	bool MatchesSteadying(UINT width, UINT height) const { return m_bSteadyingOnly && m_width == width && m_height == height && m_pPSStabilize; }
+		ID3D11SamplerState* pSamplerPoint, ID3D11SamplerState* pSamplerLinear, bool bPicture = true);
+	bool MatchesSteadying(UINT width, UINT height, bool bPicture = true) const {
+		return m_bSteadyingOnly && m_width == width && m_height == height && m_pPSStabilize && bPicture == (m_pResultTarget != nullptr);
+	}
 
 	// The next picture starts over: a seek, a new session.
 	void Reset();
+	// The history by Catmull-Rom, before Create: the bench's, which runs both in one process.
+	void SetSharpHistory(bool bSharp) { m_bSharpHistory = bSharp; }
 
 	// On its own, a new picture: its motion against the previous one. Call before DLSS,
 	// so the vectors can reach the network as well.
@@ -145,7 +150,6 @@ public:
 	float GetFlowFactor() const { return m_Stage.GetFlowFactor(); }
 	ID3D11Texture2D* GetBlockField() const { return m_Stage.GetBlockField(); }
 	const CDlssOpticalFlow& GetFlow() const { return m_Stage.GetFlow(); }   // the engine's own output, for the harness
-	const CMotionStage& GetStage() const { return m_Stage; }
 
 	// After DLSS: the steadied picture into GetResult(). strength 0..1, 1 being the
 	// measured setting. Only a new picture moves the history on. A redraw
@@ -161,16 +165,23 @@ public:
 		ID3D11ShaderResourceView* pMotion, ID3D11ShaderResourceView* pConfidence, bool bHaveMotion);
 
 	Tex2D_t* GetResult() { return &m_TexResult; }
+	// What it added to the network's input to make that picture: the change, steadied, as the
+	// next picture's history holds it (RGBA16F, rgb). Until the next Stabilize.
+	ID3D11ShaderResourceView* GetEffect() const { return m_bHaveResult ? m_History[m_iHistory].pShaderResource.p : nullptr; }
 
 	bool HasFlow() const { return m_Stage.HasFlow(); }   // on its own, Optical Flow is running: something is steadied
 	const std::wstring& GetStatusLine() const { return m_status; }
 
 private:
+	static bool SharpHistoryAsked();
+	UINT SteadyingShader() const;
+	bool m_bSharpHistory = SharpHistoryAsked();
+
 	using Target = CPassTarget;
 	static constexpr int kRawSlot = 0;       // PASS 1, the stabilizer's own motion
 	static constexpr int kVectorsSlot = 1;   // PASS 3, the vectors the network is given
 
-	HRESULT CreateSteadyingResources(ID3D11Device* pDevice, UINT width, UINT height);
+	HRESULT CreateSteadyingResources(ID3D11Device* pDevice, UINT width, UINT height, bool bPicture);
 	void Draw(ID3D11DeviceContext* pContext, ID3D11PixelShader* pShader,
 		std::initializer_list<ID3D11RenderTargetView*> targets, UINT width, UINT height,
 		std::initializer_list<ID3D11ShaderResourceView*> inputs, const float* constants, size_t count);
@@ -179,9 +190,8 @@ private:
 	CComPtr<ID3D11PixelShader> m_pPSStabilize;
 	CQuadPass                  m_Pass;   // the constants and the quad every pass draws with
 
-	Target  m_History[2];                      // RGBA16F: the steadied effect
-	Target  m_Input[2];                        // RGBA16F: network inputs, for the reprojection check
-	Tex2D_t m_TexResult;                       // RGBA16F: what the renderer shows
+	Target  m_History[2];                      // RGBA16F: the steadied effect; a, its picture's luma, for the reprojection check
+	Tex2D_t m_TexResult;                       // RGBA16F: what the renderer shows; none where only the change is wanted
 	CComPtr<ID3D11RenderTargetView> m_pResultTarget;
 
 	// The renderer's objects.
@@ -199,7 +209,6 @@ private:
 	FlowSettings m_FlowSettings;
 
 	int  m_iHistory      = 0;       // m_History slot the last new picture wrote
-	int  m_iInput        = 0;       // m_Input slot holding the last new picture's input
 	bool m_bHistoryValid = false;
 	bool m_bHaveResult   = false;   // a new picture was steadied since the reset
 	bool m_bLastReset    = true;    // and it started the history over

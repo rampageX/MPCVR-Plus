@@ -29,6 +29,9 @@
 #include "DX11Helper.h"
 #include "D3D11VP.h"
 #include "DX11LogoHider.h"
+#include "GpuDone.h"
+#include "Clean/CleanParams.h"
+#include "Clean/Deblock.h"
 #include "D3DUtil/D3D11Font.h"
 #include "OsdPlus/Overlay.h"
 #include "D3DUtil/D3D11Geometry.h"
@@ -271,6 +274,17 @@ private:
 		return m_bFinalPass && m_pPSSharpen && m_pPSSharpenDither && m_pPostScaleShaders.empty() && !m_pPSHalfOUtoInterlace;
 	}
 	void UpdateSharpenDitherShader();
+	// So do the HDR curve and Jinc2m where nothing else comes between them and the dither.
+	enum DitherTail { TAIL_Jinc2, TAIL_HdrCurve, TAIL_COUNT };
+	bool m_bDitherWithResize = false;   // the last picture's was put on by Jinc2m
+	CComPtr<ID3D11PixelShader> m_pPSDitherTail[TAIL_COUNT];   // made when first asked for, for the swap chain's depth
+	bool HdrCurveTakesDither() const {
+		return m_bFinalPass && HdrCurveStepCounted() && !m_pPSSharpen && m_pPostScaleShaders.empty() && !m_pPSHalfOUtoInterlace;
+	}
+	bool DitherIsAStep() const { return m_bFinalPass && !SharpenTakesDither() && !HdrCurveTakesDither(); }
+	bool JincTakesDither(const CRect& srcRect, const CRect& dstRect, int rotation, UINT numSteps);
+	ID3D11PixelShader* DitherTailShader(DitherTail tail);
+	bool SetDitherTail(bool bSet);
 
 	// Where the dither's pattern starts for the picture being finished: the pattern
 	// moved each picture with Settings_t::bDitherMoving, where it is otherwise.
@@ -284,6 +298,7 @@ private:
 	bool m_bChromaPassFailed = false;   // asked to and could not: the pass did not compile
 	DXGI_FORMAT m_VPInputFmt = DXGI_FORMAT_UNKNOWN;   // what the processor reads: the source, or packed 4:4:4
 	CComPtr<ID3D11ComputeShader> m_pCSConvertTo444;   // what writes that 4:4:4 picture
+	UINT m_convertTo444Group = 8;                     // the pixels one of its groups makes each way
 
 	// Artifact removal on the decoded planes (DX11VideoProcessorClean.cpp): the settings,
 	// whether this media type gets it, and the planes it writes.
@@ -297,7 +312,16 @@ private:
 	int  m_iCleanResult = 0;       // the picture in m_TexSrcVideo was cleaned: 1 deblocked (A), 2 debanded (B)
 	uint32_t m_uCleanSeed = 0;     // the grain's, from the picture's time
 	std::wstring m_strCleanStatus; // for the statistics
+	bool DeblocksOnGrid() const { return m_iDeblock == DEBLOCK_Grid || m_iDeblock == DEBLOCK_Net; }
+	std::wstring GridText();
+	const wchar_t* PlanesWhyNot() const;
+	// A picture really interlaced has come, on a media type that only says they may be.
+	bool InterlacedForReal() const { return m_bInterlaced && m_bInterlacedSeen; }
 	CComPtr<ID3D11ComputeShader> m_pCSDeblock[2][2];   // [PP7, SPP][one channel, two (Cb and Cr together)]
+	CGridDeblock m_GridDeblock;    // the codec's grid measured, and the filter on it
+	CNetDeblock m_NetDeblock;      // the network, which is told where that grid runs
+	Clean::GridReading m_GridReading;   // what the measure said lately, for the statistics
+	bool m_bGridRead = false;
 	CComPtr<ID3D11ComputeShader> m_pCSDeband[2];
 	CComPtr<ID3D11Buffer> m_pCleanConstants;
 	struct CleanPlane {
@@ -312,6 +336,8 @@ private:
 	};
 	std::vector<CleanTarget> m_CleanTargets;   // the processor's input textures, a render target a plane
 	bool m_bCleanFilters = false;  // the deblocking or the debanding runs on this media type
+	bool m_bCleanByNet = false;    // and the network does the deblocking: it takes 4:2:0 alone
+	bool m_bCleanDeep = false;     // and an 8-bit film is worked on in ten bits for it (CleanDeepWanted)
 	// Hiding a channel's logo, the first step of the cleaning (DX11LogoHider.cpp,
 	// DX11VideoProcessorClean.cpp): the setting, whether this media type gets it, and the
 	// time of the picture last cleaned, for a redraw of it.
@@ -323,8 +349,13 @@ private:
 	CDX11LogoHider m_Logo;
 	bool LogoFormatOk(const FmtConvParams_t& params) const;
 	bool CleanVPWanted(const FmtConvParams_t& params) const;
+	bool NetTakesFilm() const;
+	// The shaders read the film's planes: they convert it, rebuild its chroma or clean it.
+	bool PlanesRead() { return m_bChromaReplacedVP || m_bCleanVP || !m_D3D11VP.IsReady(); }
 	std::wstring LogoFilm() const;
-	bool CleaningAllowed() const;
+	bool CleaningAllowed(UINT width = 0, UINT height = 0) const;
+	bool CleanDeepWanted(const FmtConvParams_t& params, const bool bShaders, const UINT width, const UINT height) const;
+	void UpdateCleanDeep(const FmtConvParams_t& params, const bool bShaders, const UINT width, const UINT height);
 	bool CleanFormatOk(const FmtConvParams_t& params) const;
 	bool CleanPlaneTargetsOk(const DXGI_FORMAT fmt) const;
 	HRESULT UpdateCleanShaders();
@@ -356,6 +387,16 @@ private:
 	// picture of m_DlssNRPictureSize either way; m_TexDlssIn and m_TexDlssOut are the
 	// working size.
 	int  m_iDlssNRWorkingScale = DLSSNR_SCALE_DEF;
+	// At Auto, the size chosen, and that the network is to be made at it before the next picture.
+	CNRWorkingSize m_NRWorkingSize;
+	bool m_bNRResize = false;
+	int  NRWorkingScale() const { return m_iDlssNRWorkingScale != DLSSNR_SCALE_AUTO ? m_iDlssNRWorkingScale : m_NRWorkingSize.Percent(); }
+	CGpuSpan m_NRSpan;                     // a new picture's drawing, while the size is being found
+	double m_dNRSpanMs = -1;
+	double NRFrameMs() const;              // a frame of the film, 0 where nothing is to be found
+	bool NRSizeWatched() const { return m_iDlssNRWorkingScale == DLSSNR_SCALE_AUTO && m_bDlssNRActive && !m_NRWorkingSize.Settled(); }
+	void WatchNRWorkingSize();             // a new picture has been drawn
+	void ResizeDlssNR();
 	CDlssCompose m_DlssCompose;
 	CComPtr<ID3D11RenderTargetView> m_pDlssInTarget;   // where the reduction writes the network's input
 	Tex2D_t m_TexDlssPicture;           // the picture on its own, when it is a part of a larger texture
@@ -464,7 +505,7 @@ private:
 	bool m_bDlssRenderAhead = true;     // user setting
 	CRenderAhead m_RenderAhead;
 	CPreciseSleep m_PreciseSleep;
-	CComPtr<ID3D11Query> m_pPictureDoneQuery;
+	CGpuDone m_PictureDone;                    // with what is to be presented next
 	// What DXGI says of the pictures handed to it: how many are still waiting for a
 	// refresh, and when the one just presented is due on the screen. The Sync offset
 	// is taken when Present returns, which is neither.
@@ -504,7 +545,6 @@ private:
 	CComPtr<ID3D11Buffer> m_pMpvChromaPlaneConstants;
 	Tex2D_t m_TexMpvLuma;                     // luma of the picture at the source size
 	Tex2D_t m_TexMpvResize;                   // Catmull-Rom's first pass
-	Tex2D_t m_TexMpvColor;                    // the picture by Catmull-Rom at the prescaled size
 	Tex2D_t m_TexMpvOutput;                   // that picture with the prescaler's luma
 	CMpvShader::Texture m_TexMpvLumaOut;      // the prescaler's luma
 	Tex2D_t m_TexMpvChromaIn[2];              // Cb and Cr in red, at the chroma size
@@ -624,13 +664,33 @@ private:
 	bool m_bCadenceMeasured = false;           // the scene cut detector measured the last picture
 	uint64_t m_cadenceId = 0;                  // the last picture measured
 	long long m_cadenceMadeRt = 0;             // the last made picture's time, for its line in the trace
-	CComPtr<ID3D11Query> m_pCadenceDrawnQuery; // whether the GPU is done with the drawn picture, then with the made one
+	CGpuDone m_CadenceDone;                    // with the drawn picture, then with the made one
 	bool m_bCadenceMadeQueued = false;         // the last picture had one made, shown or not: its GPU time is not a drawn picture's
 	void CadenceReadTiming();
 	// The picture at t between the last two into the made picture index: on the motion stage's
 	// vectors when it measured this picture for EchoFG, else on the pair's (CFrameMaker::Make).
-	// bEchoFG: EchoFG's even where VFG makes the pictures, a hiccup VFG has no time for.
-	bool CadenceMake(float t, int index, bool bTime, bool bEchoFG = false);
+	// bEchoFG: OccFGv2's or EchoFG's even where VFG makes the pictures, a hiccup VFG has no time for.
+	// Configure's parts for what is this fork's, each in its file.
+	void TakePlainSettings(const Settings_t& config);
+	bool ConfigureDlss(const Settings_t& config);
+	bool ConfigureFrames(const Settings_t& config);
+	bool ConfigureClean(const Settings_t& config);
+	bool ConfigureHdrCurve(const Settings_t& config);
+	void ReadSharpenTestStrength();
+	// And of UpdateTexures and Process.
+	bool UpdateDlssNRTextures();
+	void ProcessBeforeResize(Tex2D_t*& pInputTexture, CRect& rSrc, const CRect& dstRect, const int rotation, bool& bEnlarged);
+	HRESULT SharpenPass(Tex2D_t& input, ID3D11Texture2D* pRT, const CRect& rRead, const CRect& rect);
+	// And of Render, in its order.
+	ID3D11Texture2D* FgDrawTarget(ID3D11Texture2D* pBackBuffer, bool bNewPicture);
+	void CadenceAfterDraw(ID3D11Texture2D* pDrawn, bool bNewPicture);
+	bool TraceBegin(CPacingTrace::Picture& traced, int field, REFERENCE_TIME frameStartTime, uint64_t tickDrawn);
+	void PlanPicture(CPresentSchedule::Plan& plan, int& nFrames, long long& tickPictureDue, int field, REFERENCE_TIME frameDueTime, uint64_t tickStart);
+	bool FgPresentPicture(int nFrames, CComPtr<ID3D11Texture2D>& pBackBuffer, ID3D11Texture2D* pDrawn, long long tickDue, bool bTrace,
+		const CPacingTrace::Picture& traced);
+	HRESULT PresentFor(const CPresentSchedule::Plan& plan, UINT interval, bool bDone, uint64_t& tickReturn);
+	void TracePresented(CPacingTrace::Picture& traced, uint64_t tickReturn, bool bClock);
+	bool CadenceMake(float t, int index, bool bTime, bool bEchoFG = false, bool bPairOnly = false);
 	bool m_bMadeGeneratorSet = false;          // the frame maker was told the generator asked for
 
 	// Frame generation: every refresh, or every k-th, shows the film at its own moment
@@ -659,6 +719,11 @@ private:
 	// their refreshes, the last composed and held for the next picture's Render to present once
 	// that picture is on the GPU (m_bFgHeld). pDrawn: this picture as drawn, everything over it.
 	// False when the swap chain's buffer could not be had again.
+	// What an interval's made pictures need of the GPU before the first of them, asked for as soon
+	// as the picture is drawn: the pair's work for EchoFG, or RIFE's pictures themselves.
+	void FgAhead(int n);
+	int m_fgRifeOf[CFrameMaker::kMaxMade + 1] = {};   // which of RIFE's pictures each frame is, -1 none
+	double m_fgDrawMs = 0;                     // from a sample to the GPU done with its picture, lately
 	bool FgPresentFrames(int n, CComPtr<ID3D11Texture2D>& pBackBuffer, ID3D11Texture2D* pDrawn, long long tickDue, bool bTrace,
 		const CPacingTrace::Picture& traced);
 	// The frame held from the picture before, which Render put in the back buffer before drawing
@@ -672,10 +737,12 @@ private:
 	bool FgPresent(const CPresentSchedule::Plan& f, CComPtr<ID3D11Texture2D>& pBackBuffer, bool bTrace, CPacingTrace::Picture row);
 	// How many pictures may wait for a refresh: one, and the frames the frame generation keeps
 	// ahead (CPresentSchedule::FrameQueue).
+	UINT PresentInterval(const CPresentSchedule::Plan& plan) const;
+	void StallForTest();
+	void HoldFlipForTest(const CPresentSchedule::Plan& plan);
 	void SetFrameLatency(UINT frames);
 	UINT m_frameLatency = 1;
-	UINT m_flipBuffers = 0;                    // the flip model's, of this swap chain,
-	bool m_bFlipHdr = false;                   // made for HDR output
+	UINT m_flipBuffers = 0;                    // the flip model's, of this swap chain
 	Tex2D_t m_TexFgDraw;                       // the picture drawn beside the back buffer, which holds the held frame
 	Tex2D_t m_TexFgHeld;                       // the last frame of the last interval, composed
 	bool m_bFgHeld = false;
@@ -686,6 +753,8 @@ private:
 	// and, of the last pictures planned, how many had no time.
 	void FgJudge();
 	unsigned m_fgPlanned = 0, m_fgShort = 0;
+	unsigned m_fgShortLate = 0;                // of those, the frames whose refresh had gone before they were asked for
+	unsigned m_fgLateJudged = 0;               // the schedule's count of them as FgJudge last read it
 	static constexpr unsigned kFgWarm = 60;    // made pictures planned before any is counted
 	unsigned m_fgWarm = 0;
 	// Nothing judged for this long after the screen's mode changed, or its refresh was seen to.
@@ -699,7 +768,6 @@ private:
 	uint64_t m_fgRifeJudgedFrames = 0, m_fgRifeJudgedTaken = 0;   // RIFE's counts as FgJudge last judged them
 	unsigned m_fgRifeJudgedShort = 0;          // and the frames not made or left out, then
 	int m_fgHeldRife = -1;                     // RIFE's picture asked for the frame held back, not done in time
-	int m_fgHeldRifeIndex = 0;                 // the made picture that frame is
 	unsigned m_fgShortNoted = 0;               // pictures with no time noted in the trace, the first few
 	std::atomic<int> m_cadenceAhead = 0;       // how much earlier samples are asked for so that one can be made, 100 ns
 	unsigned m_cadenceMadeFailed = 0;          // forced slips a made picture could not be had for
@@ -707,10 +775,12 @@ private:
 	// cheaper where it has no room (CFrameMaker::StepDown): decided on what it takes against a
 	// refresh before a hiccup needs it, and on two hiccups in a row it had no time for.
 	void CadenceJudgeVfg();
-	void CadenceVfgShort(bool bVfg);
+	void CadenceShort(bool bVfg);
 	void CadenceVfgDown(const std::wstring& why);
-	unsigned m_cadenceVfgShort = 0;            // hiccups in a row VFG had no time for
-	bool m_bCadenceRetimeEcho = false;         // a hiccup refused on EchoFG's time: timed again
+	bool OccDown(const std::wstring& why);
+	unsigned m_cadenceShort = 0;               // hiccups in a row VFG had no time for
+	unsigned m_cadenceOwnShort = 0;            // and OccFGv2
+	bool m_bCadenceRetimeEcho = false;         // a hiccup refused on OccFGv2's or EchoFG's time: timed again
 	// MPCVR_CADENCE_DUMP: the first made pictures kept with the two they were made between
 	Tex2D_t m_TexCadenceDump[3];
 	bool m_bCadenceDumpPending = false;
@@ -723,7 +793,7 @@ private:
 	bool CadencePresentMade(const CPresentSchedule::Plan& plan, CComPtr<ID3D11Texture2D>& pBackBuffer, bool bMeasure, bool bTrace, const CPacingTrace::Picture& traced);
 	void CadenceUpdateAhead();
 	void CadenceReset();
-	void CadenceRelease();
+	void CadenceRelease(bool bWait = true);   // bWait: for RIFE's session, if one is being made
 	// rtSubtitles: the subtitles of that time, a made picture's; INVALID_TIME, the picture's own.
 	void DrawOverlays(ID3D11Texture2D* pBackBuffer, HRESULT& hr, REFERENCE_TIME rtSubtitles = INVALID_TIME);
 
@@ -1000,7 +1070,8 @@ private:
 	// Scales rSrc of the input towards dstRect, before rotation, through the luma
 	// prescaler: the result is enlarged as far as the network takes it, for
 	// ResizeShaderPass to finish. S_FALSE where it does not apply.
-	HRESULT MpvLumaPass(Tex2D_t* pInputTexture, const CRect& rSrc, const CRect& dstRect, const int rotation, Tex2D_t** ppResult);
+	HRESULT MpvLumaPass(Tex2D_t* pInputTexture, const CRect& rSrc, const CRect& dstRect, const int rotation,
+		ID3D11Texture2D* pTarget, Tex2D_t** ppResult);
 	// RAVU-zoom for Chroma upsampling where it can run, which the conversion shader follows.
 	void UpdateMpvChroma();
 	HRESULT MpvChromaPass();

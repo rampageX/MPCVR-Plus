@@ -84,8 +84,20 @@ HRESULT CDX11VideoProcessor::HdrCurvePass(Tex2D_t* pInputTexture, ID3D11Texture2
 				m_HdrCurveUploaded = m_HdrCurveConstants;
 			}
 			m_bHdrCurveRan = true;
-			return TextureCopyRect(*pInputTexture, pRenderTarget, rRead, rect, m_pPSHdrCurve, m_pHdrCurveConstantBuffer, 0, false);
+			// The last step before the dither puts it on as it draws (dither_tail.hlsli).
+			const bool bDither = HdrCurveTakesDither() && DitherTailShader(TAIL_HdrCurve) && SetDitherTail(true);
+			const HRESULT hr = TextureCopyRect(*pInputTexture, pRenderTarget, rRead, rect,
+				bDither ? DitherTailShader(TAIL_HdrCurve) : m_pPSHdrCurve.p, m_pHdrCurveConstantBuffer, 0, false);
+			if (bDither) {
+				SetDitherTail(false);
+			}
+			return hr;
 		}
+	}
+	if (HdrCurveTakesDither()) {
+		// Nothing to change, and the dither counted on this step: the dither's own pass is the copy.
+		m_bDitherUsed = true;
+		return FinalPass(*pInputTexture, pRenderTarget, rRead, rect);
 	}
 	return TextureCopyRect(*pInputTexture, pRenderTarget, rRead, rect, m_pPS_Simple, nullptr, 0, false);
 }
@@ -225,4 +237,19 @@ HRESULT CDX11VideoProcessor::MeasureHdrTune(const Tex2D_t& tex, const CRect& rec
 	picture.height = r.Height();
 	m_pFilter->m_HdrTune.Deliver(std::move(picture));
 	return S_OK;
+}
+
+// The HDR curve's settings. True when its step comes or goes.
+bool CDX11VideoProcessor::ConfigureHdrCurve(const Settings_t& config)
+{
+	// The HDR curve. New values only reach its constants, the display's peak among
+	// them, which scales the presets; a step that comes or goes counts the post-scale
+	// textures again.
+	const bool bCurveBefore = m_bHdrCurve && !HdrCurve::Neutral(m_HdrCurveConstants);
+	m_bHdrCurve         = config.bHdrCurve;
+	m_iHdrCurvePreset   = config.iHdrCurvePreset;
+	m_iHdrCurveStrength = config.iHdrCurveStrength;
+	m_HdrCurveValues    = HdrCurve::ValuesOf(config);
+	UpdateHdrCurve();
+	return (m_bHdrCurve && !HdrCurve::Neutral(m_HdrCurveConstants)) != bCurveBefore;
 }

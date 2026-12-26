@@ -1026,6 +1026,7 @@ static int RunOracle(ID3D11Device* dev, ID3D11DeviceContext* ctx, CDlssNR& dlss,
 #include "cadence_suite.inl"
 #include "echoperf_suite.inl"
 #include "fgmotion_suite.inl"
+#include "stab_sharp_suite.inl"
 #include "fggen_suite.inl"
 #include "motionshare_suite.inl"
 #include "fgport_suite.inl"
@@ -1058,7 +1059,13 @@ int wmain(int argc, wchar_t** argv)
 	CComPtr<ID3D11Device> dev0;
 	CComPtr<ID3D11DeviceContext> ctx0;
 	D3D_FEATURE_LEVEL fl = {};
-	HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+	// --warp: Direct3D's own rasteriser on the processor, for a suite whose answer is a picture and
+	// not a time, while the card is somebody's.
+	bool bWarp = false;
+	for (int i = 1; i < argc; i++) {
+		bWarp = bWarp || !wcscmp(argv[i], L"--warp");
+	}
+	HRESULT hr = D3D11CreateDevice(nullptr, bWarp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
 	                               levels, 2, D3D11_SDK_VERSION, &dev0, &fl, &ctx0);
 	Check(SUCCEEDED(hr), "D3D11CreateDevice");
 	if (FAILED(hr)) return 1;
@@ -1075,7 +1082,7 @@ int wmain(int argc, wchar_t** argv)
 	// ---- session ----------------------------------------------------------
 	// --nonr leaves DLSS 5 NR out, for the suites that do not need it: its
 	// architecture hook and its session in the same NGX runtime are then absent.
-	bool skipNR = false;
+	bool skipNR = bWarp;
 	for (int i = 1; i < argc; i++) {
 		if (!wcscmp(argv[i], L"--nonr")) skipNR = true;
 	}
@@ -1103,15 +1110,31 @@ int wmain(int argc, wchar_t** argv)
 	const bool temporalStab = hasArg(L"--tstab");
 	const bool temporalStabPort = hasArg(L"--tstabport");
 	const bool temporalStabBench = hasArg(L"--tstabbench");
+	const bool temporalStabSharp = hasArg(L"--tstabsharp");   // the stabilizer's history by a bilinear or Catmull-Rom; --clip <yuv> <w> <h> <first> <n>, --save <folder>
+	int stabClip = 0;
+	std::wstring stabSave;
+	for (int i = 1; i + 1 < argc; i++) {
+		if (!wcscmp(argv[i], L"--clip") && i + 5 < argc) {
+			stabClip = i;
+		} else if (!wcscmp(argv[i], L"--save")) {
+			stabSave = argv[i + 1];
+		}
+	}
 	const bool temporalUpscale = hasArg(L"--tupscale");
 	const bool temporalUpscaleCost = hasArg(L"--tupscalecost");
 	const bool temporalChroma = hasArg(L"--tchroma");
 	const bool temporalSharpen = hasArg(L"--tsharpen");
 	const bool temporalClean = hasArg(L"--tclean");   // with --study: the comparison the choice was made on
-	std::wstring cleanFiles;   // --tclean --files <dir>: the real encodes of clean_refs.py
+	std::wstring cleanFiles;   // --tclean --files <dir>: the real encodes of clean_refs.py; <x.bin>: deblock_net\clips.py judge's clips
+	int netFilm = 0;           // --netfilm <in.yuv> <width> <height> <level> <out.yuv>: a clip through the network
+	std::wstring cleanNet;     // --net <x.net>: another deblocking network, as deblock_net\train.cpp writes it
 	for (int i = 1; i + 1 < argc; i++) {
 		if (!wcscmp(argv[i], L"--files")) {
 			cleanFiles = argv[i + 1];
+		} else if (!wcscmp(argv[i], L"--net")) {
+			cleanNet = argv[i + 1];
+		} else if (!wcscmp(argv[i], L"--netfilm") && i + 5 < argc) {
+			netFilm = i;
 		}
 	}
 	const bool temporalLogo = hasArg(L"--tlogo");   // with --study: the comparison it was chosen on
@@ -1177,6 +1200,7 @@ int wmain(int argc, wchar_t** argv)
 	const bool temporalCadenceMade = hasArg(L"--tcadencemade"); // the picture made for a forced slip
 	const bool temporalEchoPerf = hasArg(L"--techoperf");       // EchoFG's cost, pass by pass, against EchoStorm's own
 	const bool temporalFgMotion = hasArg(L"--tfgmotion");       // every source of motion for frame generation, against the truth; --fgvariants: Optical Flow run otherwise; --fgfilmonly, --fgscenesonly: half of it; --fgea: Edge Aegis on the 4K film; --fgechoscale: EchoStorm's analysis scales on the film; --fgcamera: the camera model's vectors on the film, clean then grained (--fggrainonly: grained only); --fgcombine: the proved or camera field given the raw vectors, through Edge Aegis with and without a backward field
+	temporal::g_fgOcc2 = hasArg(L"--fgocc2");                   // --tfgmotion's pictures made by OccFGv2, not EchoFG
 	const bool temporalFgGen = hasArg(L"--tfggen");             // every frame generator on a film, against the truth
 	const bool temporalMotionShare = hasArg(L"--tmotionshare"); // the motion measured once for everyone, against each one's own
 	const bool temporalFgPort = hasArg(L"--tfgport");           // the filter's NVIDIA VFG against the bench's
@@ -1189,11 +1213,14 @@ int wmain(int argc, wchar_t** argv)
 	temporal::FgGenOptions fgOptions;               // --fggrain 1|2, --fgfiltercells, --fgechograin 1, and OccFG's rules:
 	std::wstring occModes = L"7", occTau, occKappa, occRamp, occCap;   // --fgoccmodes, --fgocctau, --fgocckappa, --fgoccramp, --fgocccap: lists, a row for each of their combinations
 	fgOptions.bFilterCells = hasArg(L"--fgfiltercells");
+	fgOptions.bCellVectors = hasArg(L"--fgcellvectors");
 	fgOptions.bPairLog = hasArg(L"--fgpairlog");
 	fgOptions.bSaveFields = hasArg(L"--fgsavefields");
 	for (int i = 1; i + 1 < argc; i++) {
 		if (!wcscmp(argv[i], L"--fggrain")) {
 			fgOptions.grain = std::clamp(_wtoi(argv[i + 1]), 0, 2);
+		} else if (!wcscmp(argv[i], L"--fgcells")) {
+			fgOptions.cells = (UINT)std::clamp(_wtoi(argv[i + 1]), 0, 4);
 		} else if (!wcscmp(argv[i], L"--fgechograin")) {
 			fgOptions.echoGrain = std::clamp((float)_wtof(argv[i + 1]), 0.0f, 1.0f);
 		} else if (!wcscmp(argv[i], L"--fgsavefrom")) {
@@ -1247,6 +1274,10 @@ int wmain(int argc, wchar_t** argv)
 			fgStep = std::clamp(_wtoi(argv[i + 1]), 2, 8);
 		} else if (!wcscmp(argv[i], L"--fgvfgmode")) {
 			fgVfgMode = std::clamp(_wtoi(argv[i + 1]), 0, 2);
+		} else if (!wcscmp(argv[i], L"--fgfilm")) {
+			temporal::g_fgFilm = argv[i + 1];
+		} else if (!wcscmp(argv[i], L"--fgfeatures")) {
+			fgOptions.features = argv[i + 1];
 		} else if (!wcscmp(argv[i], L"--fgsave")) {
 			fgSave = _wtoi(argv[i + 1]);
 		} else if (!wcscmp(argv[i], L"--fgat")) {
@@ -1310,7 +1341,7 @@ int wmain(int argc, wchar_t** argv)
 	// battery step that named three ran DLSS SR's alone for as long as it existed: the
 	// stabilizer's port check never ran in it. Two named is refused, out loud.
 	const bool suites[] = { temporal, temporalOracle, temporalEffect, temporalFlow, temporalStab || temporalStabPort,
-		temporalStabBench, temporalUpscale, temporalUpscaleCost, temporalChroma, temporalSharpen, temporalClean, temporalMpvPort,
+		temporalStabBench, temporalStabSharp, temporalUpscale, temporalUpscaleCost, temporalChroma, temporalSharpen, temporalClean, temporalMpvPort,
 		temporalDownPort, temporalDownscale, temporalDither, temporalToneMap, temporalHdrCurve, temporalHdrTune, temporalSR, temporalSRQuality, temporalSRStill, temporalSRPort,
 		temporalPipeline, temporalNRScale, temporalSRClip, temporalSRCut, temporalCutScan, temporalAutoMask, temporalLogo,
 		temporalCadence, temporalCadenceCut, temporalCadenceMade, temporalEchoPerf, temporalFgMotion, temporalFgGen, temporalMotionShare, temporalFgPort, temporalDlaa };
@@ -1323,7 +1354,7 @@ int wmain(int argc, wchar_t** argv)
 		return 4;
 	}
 	if (temporal || temporalOracle || temporalEffect || temporalFlow
-			|| temporalStab || temporalStabPort || temporalStabBench || temporalUpscale || temporalUpscaleCost || temporalChroma || temporalSharpen || temporalClean || temporalMpvPort || temporalDownPort || temporalDownscale || temporalDither || temporalToneMap || temporalHdrCurve || temporalHdrTune || temporalSR || temporalSRQuality || temporalSRStill || temporalSRPort || temporalPipeline || temporalNRScale || temporalSRClip || temporalSRCut || temporalCutScan || temporalAutoMask || temporalLogo
+			|| temporalStab || temporalStabPort || temporalStabBench || temporalStabSharp || temporalUpscale || temporalUpscaleCost || temporalChroma || temporalSharpen || temporalClean || temporalMpvPort || temporalDownPort || temporalDownscale || temporalDither || temporalToneMap || temporalHdrCurve || temporalHdrTune || temporalSR || temporalSRQuality || temporalSRStill || temporalSRPort || temporalPipeline || temporalNRScale || temporalSRClip || temporalSRCut || temporalCutScan || temporalAutoMask || temporalLogo
 			|| temporalCadence || temporalCadenceCut || temporalCadenceMade || temporalEchoPerf || temporalFgMotion || temporalFgGen
 			|| temporalMotionShare || temporalFgPort || temporalDlaa) {
 		int srRefs = 0;   // --srrefs N: only the first N references
@@ -1379,12 +1410,17 @@ int wmain(int argc, wchar_t** argv)
 			: temporalUpscaleCost ? temporal::RunUpscaleCost(dev, ctx)
 			: temporalMpvPort ? temporal::RunMpvPort(dev, ctx, srRefs)
 			: temporalSharpen ? temporal::RunSharpen(dev, ctx, srRefs)
+			: temporalClean && netFilm ? temporal::RunNetFilm(dev, ctx, argv[netFilm + 1], _wtoi(argv[netFilm + 2]), _wtoi(argv[netFilm + 3]),
+				_wtoi(argv[netFilm + 4]), argv[netFilm + 5], cleanNet.c_str())
 			: temporalClean ? temporal::RunClean(dev, ctx, srRefs,
 				hasArg(L"--withnr") ? 4 : hasArg(L"--ladder") ? 3 : hasArg(L"--cost") ? 2 : hasArg(L"--study") ? 1 : 0,
-				cleanFiles.c_str(), skipNR ? nullptr : &dlss)
+				cleanFiles.c_str(), skipNR ? nullptr : &dlss, cleanNet.c_str())
 			: temporalChroma ? temporal::RunChroma(dev, ctx, srRefs)
 			: temporalUpscale ? temporal::RunUpscale(dev, ctx, srRefs, hasArg(L"--nomodels"), mpvExtra.c_str())
 			: temporalStabBench ? temporal::RunStabBench(dev, ctx)
+			: temporalStabSharp ? temporal::stabsharp::Run(dev, ctx, dlss, temporalImage.c_str(), stabClip ? argv[stabClip + 1] : L"",
+				stabClip ? _wtoi(argv[stabClip + 2]) : 0, stabClip ? _wtoi(argv[stabClip + 3]) : 0, stabClip ? _wtoi(argv[stabClip + 4]) : 0,
+				stabClip ? _wtoi(argv[stabClip + 5]) : 0, stabSave)
 			: (temporalStab || temporalStabPort)
 			? temporal::RunStab(dev, ctx, dlss, temporalImage.c_str(), temporalFrames, temporalStrong, temporalStabPort)
 			: temporalFlow ? temporal::RunFlow(dev, ctx, temporalImage.c_str())

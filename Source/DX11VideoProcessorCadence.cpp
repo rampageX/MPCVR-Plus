@@ -41,8 +41,6 @@
 #include "DX11VideoProcessor.h"
 #include "FrameGen/ScreenRate.h"
 
-extern bool g_bPresent;
-
 namespace {
 
 constexpr float kWhiteNits = CFrameMaker::kWhiteNits;   // the SDR white an HDR picture is compared and made under
@@ -155,28 +153,31 @@ void CDX11VideoProcessor::CadenceReset()
 	m_bCadenceMeasured = false;
 	m_MotionStage.ResetCutOnly();
 	m_cadenceAhead.store(0, std::memory_order_relaxed);
-	m_fgWarm = m_fgPlanned = m_fgShort = 0;
+	m_fgWarm = m_fgPlanned = m_fgShort = m_fgShortLate = 0;
 	m_fgGpuFree = 0;
 	m_fgRifeFree = 0;
+	m_fgDrawMs = 0;
 	m_fgHeldRife = -1;
 	m_fgRifeJudgedFrames = m_fgRifeJudgedTaken = 0;
 	m_fgRifeJudgedShort = 0;
 	m_bFgHeld = false;
-	m_cadenceVfgShort = 0;
+	m_cadenceShort = m_cadenceOwnShort = 0;
 	m_bCadenceRetimeEcho = false;
 }
 
-void CDX11VideoProcessor::CadenceRelease()
+void CDX11VideoProcessor::CadenceRelease(const bool bWait)
 {
 	CadenceReset();
 	m_MotionStage.ReleaseCutOnly();
 	m_MotionStage.ReleaseSlot(kMotionMade);
 	m_MotionStage.ReleaseSlot(kMotionMadeRaw);
 	m_MotionStage.ReleaseSlot(kMotionMadeBack);
-	m_FrameMaker.Release();
+	m_FrameMaker.Release(bWait);
 	m_bMadeGeneratorSet = false;
 	m_TexCadenceKeep.Release();
-	m_pCadenceDrawnQuery.Release();
+	m_TexFgDraw.Release();
+	m_TexFgHeld.Release();
+	m_CadenceDone.Release();
 	for (auto& t : m_TexCadenceDump) {
 		t.Release();
 	}
@@ -194,7 +195,7 @@ void CDX11VideoProcessor::CadenceReadTiming()
 		m_PacingTrace.SetGpu(m_cadenceMadeRt, -1.0f, (float)ms);   // on the made picture's own line
 	} else if (FgEvery() == 0) {   // the frame generation makes pictures all along: no note for each
 		m_PacingTrace.Note(std::format(L"cadence slips: {}'s interpolated frame of {}x{} takes {:.1f} ms of GPU",
-			m_FrameMaker.LastReadVfg() ? std::format(L"VFG {}", CFrameMaker::ModeName(m_FrameMaker.VfgMode())) : std::wstring(L"EchoFG"),
+			m_FrameMaker.LastReadVfg() ? std::format(L"VFG {}", CFrameMaker::ModeName(m_FrameMaker.VfgMode())) : std::wstring(m_FrameMaker.OwnName()),
 			m_FrameMaker.Width(), m_FrameMaker.Height(), ms));
 	}
 }
@@ -205,8 +206,9 @@ void CDX11VideoProcessor::CadenceReadTiming()
 // raw, or the camera model's with the raw ones for Camera + raw (Settings_t::iMotionMade) --
 // which is one measurement for everything; otherwise, and for EchoStorm's, the frame maker
 // measures the pair itself. Nothing is drawn for a picture VFG makes, which measures its own.
-// bEchoFG: EchoFG's where VFG would make it, a hiccup VFG has no time for.
-bool CDX11VideoProcessor::CadenceMake(const float t, const int index, const bool bTime, const bool bEchoFG)
+// bEchoFG: OccFGv2's or EchoFG's where VFG would make it, a hiccup VFG has no time for. bPairOnly: the pair's
+// work alone, ahead of its pictures (CFrameMaker::PreparePair).
+bool CDX11VideoProcessor::CadenceMake(const float t, const int index, const bool bTime, const bool bEchoFG, const bool bPairOnly)
 {
 	ID3D11ShaderResourceView* pMotion = nullptr;
 	ID3D11ShaderResourceView* pRaw = nullptr;
@@ -219,8 +221,8 @@ bool CDX11VideoProcessor::CadenceMake(const float t, const int index, const bool
 		const bool bMerged = source == CFrameMaker::Source::Merged;
 		CMotionStage::Output o;
 		o.kind = (bMerged || source == CFrameMaker::Source::Cleaned) ? CMotionStage::Kind::Cleaned : CMotionStage::Kind::Raw;
-		o.width = m_FrameMaker.Width();
-		o.height = m_FrameMaker.Height();
+		o.width = m_FrameMaker.MotionWidth();
+		o.height = m_FrameMaker.MotionHeight();
 		o.bShared = false;
 		o.place = CMotionStage::Place::Of(m_MotionStage.Width(), m_MotionStage.Height(), m_videoRect, m_FrameMaker.Rect(),
 			o.width, o.height, m_motionRotation, m_bMotionFlip);
@@ -235,17 +237,21 @@ bool CDX11VideoProcessor::CadenceMake(const float t, const int index, const bool
 			}
 			motionName = m_madeMotionName;
 		}
-		// Camera + raw: the raw vectors as well, the frame maker making the two one, and
-		// the raw ones the other way for Edge Aegis to check that against.
+		// Camera + raw: the raw vectors as well, the frame maker making the two one. And the raw
+		// ones the other way, for Edge Aegis to check that against, and for OccFGv2 to begin the
+		// picture before's own from: without them it begins from these turned round.
 		CMotionStage::Output raw = o;
 		raw.kind = CMotionStage::Kind::Raw;
 		if (bMerged && pMotion && m_MotionStage.Vectors(m_pDeviceContext, kMotionMadeRaw, raw)) {
 			pRaw = m_MotionStage.VectorsView(kMotionMadeRaw);
-			raw.kind = CMotionStage::Kind::RawBack;
-			if (m_MotionStage.Settings().bidirectional && m_MotionStage.Vectors(m_pDeviceContext, kMotionMadeBack, raw)) {
-				pBack = m_MotionStage.VectorsView(kMotionMadeBack);
-			}
 		}
+		raw.kind = CMotionStage::Kind::RawBack;
+		if ((bMerged || m_FrameMaker.MakesOcc()) && pMotion && m_MotionStage.GetFlow().Bidirectional() && m_MotionStage.Vectors(m_pDeviceContext, kMotionMadeBack, raw)) {
+			pBack = m_MotionStage.VectorsView(kMotionMadeBack);
+		}
+	}
+	if (bPairOnly) {
+		return m_FrameMaker.PreparePair(m_pDeviceContext, pMotion, CadenceEncoding(), pRaw, pBack, motionName);
 	}
 	return m_FrameMaker.Make(m_pDeviceContext, t, index, pMotion, CadenceEncoding(), bTime, pRaw, pBack, bEchoFG, motionName);
 }
@@ -281,6 +287,8 @@ void CDX11VideoProcessor::CadenceTakePicture(ID3D11Texture2D* pBackBuffer)
 		m_MotionStage.ReleaseSlot(kMotionMade);
 		m_MotionStage.ReleaseSlot(kMotionMadeRaw);
 		m_MotionStage.ReleaseSlot(kMotionMadeBack);
+		m_fgWarm = m_fgPlanned = m_fgShort = m_fgShortLate = 0;   // what came short at the size before says nothing of this one
+		m_cadenceShort = m_cadenceOwnShort = 0;
 	}
 	// Whether it opens a shot: the shared motion stage said so already when it measured this
 	// picture for DLSS (MeasureMotion), with the global motion; otherwise the same test is
@@ -303,9 +311,10 @@ void CDX11VideoProcessor::CadenceTakePicture(ID3D11Texture2D* pBackBuffer)
 	// The generator and VFG's model asked for, once: a step down for want of time
 	// (FgPresentFrames) holds until the setting, the film or the device changes.
 	if (!m_bMadeGeneratorSet) {
-		m_FrameMaker.SetGenerator(FgGenerator(), (unsigned)std::clamp(m_iFrameGenVfgQuality, 0, FRAMEGEN_VFG_COUNT - 1));
+		m_FrameMaker.SetGenerator(FgGenerator(), (unsigned)std::clamp(m_iFrameGenVfgQuality, 0, FRAMEGEN_VFG_COUNT - 1),
+			m_iFrameGen != FRAMEGEN_EchoFG && m_iFrameGen != FRAMEGEN_Rife);   // what VFG has no time for, OccFGv2's
 		m_bMadeGeneratorSet = true;
-		m_fgWarm = m_fgPlanned = m_fgShort = 0;
+		m_fgWarm = m_fgPlanned = m_fgShort = m_fgShortLate = 0;
 	}
 	// What EchoFG's pictures stand on, and how Optical Flow runs when the frame maker measures
 	// the pair itself: as the stage would, the film's picture's fraction brought to the pair.
@@ -483,13 +492,16 @@ void CDX11VideoProcessor::FilmStarts()
 	ScreenRate::Settle();
 }
 
-// Auto and NVIDIA VFG ask for VFG, which the frame maker loads while EchoFG makes the pictures,
-// and so does the hiccups' interpolated frame with the frame generation off: VFG where it runs
-// and has the time, EchoFG otherwise (CadenceJudgeVfg, CadencePresentMade). EchoFG alone where it
-// is asked for. RIFE where it is asked for, EchoFG making what it has no time for and the hiccups.
+// Auto and NVIDIA VFG ask for VFG, and so does the hiccups' interpolated frame with the frame
+// generation off (CadenceJudgeVfg, CadencePresentMade). OccFGv2 makes the pictures while its model
+// loads, where it does not run -- there NVIDIA VFG makes none, FgAsked -- and once its low model has
+// no time; EchoFG once OccFGv2 has none either. OccFGv2 where it is asked for, down to EchoFG the
+// same; EchoFG alone where it is. RIFE where it is asked for, EchoFG making what it has no time for,
+// in the little that is left then, and the hiccups.
 CFrameMaker::Generator CDX11VideoProcessor::FgGenerator() const
 {
 	return m_iFrameGen == FRAMEGEN_EchoFG ? CFrameMaker::Generator::EchoFG
+		: m_iFrameGen == FRAMEGEN_OccFGv2 ? CFrameMaker::Generator::OccFGv2
 		: m_iFrameGen == FRAMEGEN_Rife ? CFrameMaker::Generator::Rife : CFrameMaker::Generator::Vfg;
 }
 
@@ -526,6 +538,7 @@ bool CDX11VideoProcessor::FgPresent(const CPresentSchedule::Plan& f, CComPtr<ID3
 	const double ticksPerMs = GetPreciseTicksPerSecond() / 1000.0;
 	m_tickPictureDone = 0;
 	MarkPictureSubmitted();
+	const CPresentPriority raised;
 	// Render ahead learns from the pictures Choose plans, not from these: a frame is not a
 	// picture's time from its sample.
 	WaitForScheduledPresent(f, false);
@@ -542,31 +555,11 @@ bool CDX11VideoProcessor::FgPresent(const CPresentSchedule::Plan& f, CComPtr<ID3
 			row.rtClockAtCall = rtClock;   // what pacing_report puts the frame on the screen by
 		}
 	}
-	m_tickPresentCall = GetPreciseTick();
-	g_bPresent = true;
-	const HRESULT hr = m_pDXGISwapChain1->Present((UINT)f.interval, 0);
-	g_bPresent = false;
-	const uint64_t tickReturn = GetPreciseTick();
-	DLogIf(FAILED(hr), L"CDX11VideoProcessor::FgPresent() : Present() failed with error {}", HR2Str(hr));
-	if (bTrace) {
-		CRefTime rtClock;
-		if (SUCCEEDED(m_pFilter->StreamTime(rtClock))) {
-			row.rtClockAtReturn = rtClock;
-		}
-	}
-	if (SUCCEEDED(hr)) {
-		UINT presentId = 0;
-		if (SUCCEEDED(m_pDXGISwapChain1->GetLastPresentCount(&presentId))) {
-			m_PresentSchedule.Presented(presentId, f, (long long)m_tickPresentCall,
-				(double)(tickReturn - m_tickPresentCall) / ticksPerMs, m_tickPictureDone != 0);
-		}
-	}
+	uint64_t tickReturn = 0;
+	const HRESULT hr = PresentFor(f, (UINT)f.interval, m_tickPictureDone != 0, tickReturn);
 	MeasurePresentQueue();
 	if (bTrace) {
-		row.tickPresentCall = (long long)m_tickPresentCall;
-		row.tickPresentReturn = (long long)tickReturn;
-		ReadShownForTrace(row.after);
-		m_PacingTrace.Add(row);
+		TracePresented(row, tickReturn, true);
 	}
 	m_bScheduled = true;
 	m_bCadenceMadeQueued = true;
@@ -598,10 +591,10 @@ bool CDX11VideoProcessor::FgHeldByRife(ID3D11Texture2D* pBackBuffer)
 {
 	const int k = m_fgHeldRife;
 	m_fgHeldRife = -1;
-	if (k < 0 || !(m_fgHeld.t > 0.0f && m_fgHeld.t < 1.0f) || !m_FrameMaker.TakeRife(m_pDeviceContext, k, m_fgHeldRifeIndex)) {
+	if (k < 0 || !(m_fgHeld.t > 0.0f && m_fgHeld.t < 1.0f) || !m_FrameMaker.TakeRife(m_pDeviceContext, k, 0)) {
 		return false;
 	}
-	FgCompose(pBackBuffer, m_fgHeld, m_fgHeldRifeIndex, nullptr, m_fgHeldRow.rtStart);
+	FgCompose(pBackBuffer, m_fgHeld, 0, nullptr, m_fgHeldRow.rtStart);
 	return true;
 }
 
@@ -611,7 +604,7 @@ bool CDX11VideoProcessor::FgPresentHeld(CComPtr<ID3D11Texture2D>& pBackBuffer, c
 	return FgPresent(m_fgHeld, pBackBuffer, bTrace, m_fgHeldRow);
 }
 
-// One step cheaper (VFG's model below, down to its low one, then EchoFG) where the GPU cannot do
+// One step cheaper (VFG's model below, down to its low one, then EchoFG, or OccFGv2 and then EchoFG) where the GPU cannot do
 // what is asked: the pictures of an interval take longer than the interval lasts, the drawing not
 // counted -- VFG's high model, 45 ms a picture on the RTX 4060 at 3840x1600, is asked for two of
 // them every 41.7 ms by a 24 fps film at 60 Hz -- which its time says before any of them is late;
@@ -643,10 +636,23 @@ void CDX11VideoProcessor::FgJudge()
 				kFgSettleMs / 1000.0));
 		}
 		m_bFgJudgeHeld = true;
-		m_fgWarm = m_fgPlanned = m_fgShort = 0;
+		m_fgWarm = m_fgPlanned = m_fgShort = m_fgShortLate = 0;
 	} else {
 		m_bFgJudgeHeld = false;
 	}
+	// A frame whose refresh had gone by before it could be asked for is short of time as well: a GPU
+	// kept so busy that each picture is drawn after the refreshes it had loses them all there, none is
+	// planned, and the generator that keeps it busy was never left (VFG, then OccFGv2, in MPC-HC with
+	// the GPU loaded on purpose, MPCVR_GPU_STALL: none made for the half minute the film went on).
+	const unsigned late = m_PresentSchedule.FramesLate();
+	if (late > m_fgLateJudged && !m_bFgJudgeHeld && !m_FrameMaker.VfgLoading() && !m_FrameMaker.RifeLoading()) {
+		const unsigned n = late - m_fgLateJudged, warm = std::min(n, kFgWarm - m_fgWarm);
+		m_fgWarm += warm;
+		m_fgPlanned += n - warm;
+		m_fgShort += n - warm;
+		m_fgShortLate += n - warm;
+	}
+	m_fgLateJudged = late;
 	// RIFE is left for EchoFG where, of 240 pictures to make, it makes fewer than one in eight in
 	// time, or more than one in 24 has no time even for EchoFG or is left out: its queue takes the
 	// GPU from the renderer's own work, which it does not see in its own time. A picture it was
@@ -674,6 +680,7 @@ void CDX11VideoProcessor::FgJudge()
 				m_FrameMaker.GiveUpRife(std::format(L"too slow here: {} of {} in time, {} frames short, {:.1f} ms a picture", inTime, n, shortNow, ms));
 				m_fgRifeFree = 0;
 				m_fgHeldRife = -1;
+				m_fgWarm = m_fgPlanned = m_fgShort = m_fgShortLate = 0;   // RIFE's, and no fault of EchoFG's
 				if (m_PacingTrace.Enabled()) {
 					m_PacingTrace.Note(L"frame generation: RIFE left for EchoFG, " + m_FrameMaker.RifeStatus());
 				}
@@ -682,6 +689,18 @@ void CDX11VideoProcessor::FgJudge()
 		}
 	}
 	if (!m_FrameMaker.MakesVfg()) {
+		// OccFGv2 by the count alone: its time is that of a GPU its driver leaves at the clock the film
+		// needs, and says little of what it would do faster.
+		if (m_fgPlanned >= 240) {
+			if (m_fgShort * 8 > m_fgPlanned && !m_FrameMaker.MakesRife()) {
+				if (!OccDown(std::format(L"frame generation: {} of {} pictures with no time", m_fgShort, m_fgPlanned))
+						&& (m_fgShort - m_fgShortLate) * 8 > m_fgPlanned) {
+					m_FrameMaker.TimeEchoAgain();   // one time out of the ordinary would keep it from ever making another
+				}
+				m_fgWarm = 0;
+			}
+			m_fgPlanned = m_fgShort = m_fgShortLate = 0;
+		}
 		return;
 	}
 	const int every = FgEvery();
@@ -700,12 +719,63 @@ void CDX11VideoProcessor::FgJudge()
 			if (m_PacingTrace.Enabled()) {
 				m_PacingTrace.Note(std::format(L"frame generation: {:.1f} ms a picture, {:.1f} an interval of {:.1f} and more, {} of {} with no time; one step cheaper: {}",
 					madeMs, needMs, filmMs, nShort, planned, m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg
-						? std::format(L"VFG {}", CFrameMaker::ModeName(m_FrameMaker.VfgMode())) : std::wstring(L"EchoFG")));
+						? std::format(L"VFG {}", CFrameMaker::ModeName(m_FrameMaker.VfgMode())) : std::wstring(m_FrameMaker.OwnName())));
 			}
 		}
-		m_fgPlanned = m_fgShort = 0;
+		m_fgPlanned = m_fgShort = m_fgShortLate = 0;
 	} else if (m_fgPlanned >= 240) {
-		m_fgPlanned = m_fgShort = 0;
+		m_fgPlanned = m_fgShort = m_fgShortLate = 0;
+	}
+}
+
+// The first picture made of a pair had everything on it: it waited for the frame held from the
+// interval before to be presented, for the GPU to be done with the drawn picture and for the CPU to
+// record the pair's motion and analysis, with the GPU idle meanwhile. All of that is asked for as
+// soon as the picture is drawn. On a cut it was for nothing: the work of one pair.
+void CDX11VideoProcessor::FgAhead(const int n)
+{
+	std::fill(std::begin(m_fgRifeOf), std::end(m_fgRifeOf), -1);
+	const CPresentSchedule::Plan* const frames = m_fgFrames;
+	const bool bAny = std::any_of(frames, frames + n, [](const CPresentSchedule::Plan& f) { return f.t > 0.0f && f.t < 1.0f; });
+	if (!bAny || !m_FrameMaker.Ready() || !m_FrameMaker.HavePair() || m_FrameMaker.MakesVfg()) {
+		return;
+	}
+	if (!m_FrameMaker.MakesRife()) {
+		CadenceMake(0.5f, 0, false, false, true);
+		m_pDeviceContext->Flush();
+		return;
+	}
+	// RIFE is asked for the interval's pictures at once, on a queue of its own: a picture takes it
+	// several refreshes, and its queue waits for the pair's copies by itself. Only those it can make
+	// in time, one after the other at what one costs it now, and before what EchoFG would need in
+	// its place: what cannot be is not asked for, and leaves the GPU to the rest. Asked for and not
+	// done when its refresh comes, a picture is EchoFG's (FgPresentFrames).
+	const double ticksPerMs = GetPreciseTicksPerSecond() / 1000.0;
+	const double madeMs = m_FrameMaker.MadeMs() + 1.0, rifeMs = m_FrameMaker.RifeMs();
+	if (m_FrameMaker.RifeIdle()) {
+		m_fgRifeFree = 0;
+	}
+	if (rifeMs <= 0 || !m_FrameMaker.RifePair(m_pDeviceContext)) {
+		return;
+	}
+	const long long tickNow = (long long)GetPreciseTick();
+	const long long tickDrawn = (long long)m_tickSampleStart + (long long)(m_fgDrawMs * ticksPerMs);
+	long long tickFree = std::max({ tickNow, tickDrawn, m_fgRifeFree });
+	int k = 0;
+	for (int i = 0; i < n && i < (int)std::size(m_fgRifeOf) && k < CRifeGenerator::kOutputs; i++) {
+		const CPresentSchedule::Plan& f = frames[i];
+		if (!(f.t > 0.0f && f.t < 1.0f)) {
+			continue;
+		}
+		const long long tickDone = tickFree + (long long)((rifeMs * 1.1 + 1.0) * ticksPerMs);
+		if (tickDone <= m_PresentSchedule.ReadyBy(f) - (long long)(madeMs * ticksPerMs) && m_FrameMaker.RifeAsk(f.t, k)) {
+			m_fgRifeOf[i] = k++;
+			tickFree = tickDone;
+		}
+	}
+	if (k) {
+		m_pDeviceContext->Flush();   // the pair's copies on their way: RIFE's queue waits for them
+		m_fgRifeFree = tickFree;
 	}
 }
 
@@ -730,26 +800,9 @@ bool CDX11VideoProcessor::FgPresentFrames(const int n, CComPtr<ID3D11Texture2D>&
 	int cut = 0;
 	long long tickGpuDone = 0;   // when the GPU was seen done with this picture; 0, not by then
 	if (tickFirstMade) {
-		if (!m_pCadenceDrawnQuery) {
-			const D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
-			m_pDevice->CreateQuery(&qd, &m_pCadenceDrawnQuery);
-		}
-		if (m_pCadenceDrawnQuery) {
-			m_pDeviceContext->End(m_pCadenceDrawnQuery);
-			m_pDeviceContext->Flush();
-			for (;;) {
-				BOOL bDone = FALSE;
-				const HRESULT hrDone = m_pDeviceContext->GetData(m_pCadenceDrawnQuery, &bDone, sizeof(bDone), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-				const long long tickNow = (long long)GetPreciseTick();
-				if (hrDone == S_OK && bDone) {
-					tickGpuDone = tickNow;
-				}
-				if ((hrDone == S_OK && bDone) || FAILED(hrDone) || tickNow >= tickFirstMade || m_pFilter->m_filterState != State_Running) {
-					break;
-				}
-				m_PreciseSleep.Sleep(std::min(1.0, (double)(tickFirstMade - tickNow) / ticksPerMs));
-			}
-		}
+		m_CadenceDone.Mark(m_pDevice, m_pDeviceContext);
+		tickGpuDone = (long long)m_CadenceDone.WaitUntil(m_pDeviceContext, m_PreciseSleep, tickFirstMade,
+			[this] { return m_pFilter->m_filterState == State_Running; });
 		cut = CadenceReadCut(nullptr);
 	}
 
@@ -762,63 +815,45 @@ bool CDX11VideoProcessor::FgPresentFrames(const int n, CComPtr<ID3D11Texture2D>&
 	// 45 ms picture was thought to be 45 ms away and was 90.
 	if (tickGpuDone) {
 		m_fgGpuFree = std::min(m_fgGpuFree, tickGpuDone);
+		const double drawMs = (double)(tickGpuDone - (long long)m_tickSampleStart) / ticksPerMs;
+		m_fgDrawMs = m_fgDrawMs > 0 ? m_fgDrawMs + (drawMs - m_fgDrawMs) * 0.2 : drawMs;
 	}
 	m_fgHeldRife = -1;
 	int made = 0;
 	const bool bPair = m_FrameMaker.Ready() && m_FrameMaker.HavePair();
 
-	// RIFE is asked for the interval's pictures at once, as soon as the drawn picture is done, on a
-	// queue of its own: a picture takes it several refreshes. Only those it can make in time, one
-	// after the other at what one costs it now, and before what EchoFG would need in its place:
-	// what cannot be is not asked for, and leaves the GPU to the rest. Asked for and not done when
-	// its refresh comes, a picture is EchoFG's (Make).
-	int rifeOf[CFrameMaker::kMaxMade + 1];
-	std::fill(std::begin(rifeOf), std::end(rifeOf), -1);
-	if (bPair && cut != 1 && m_FrameMaker.MakesRife()) {
-		const double rifeMs = m_FrameMaker.RifeMs();
-		if (m_FrameMaker.RifeIdle()) {
-			m_fgRifeFree = 0;
-		}
-		if (rifeMs > 0 && m_FrameMaker.RifePair(m_pDeviceContext)) {
-			long long tickFree = std::max((long long)GetPreciseTick(), m_fgRifeFree);
-			int k = 0;
-			for (int i = 0; i < n && i < (int)std::size(rifeOf) && k < CRifeGenerator::kOutputs; i++) {
-				const CPresentSchedule::Plan& f = frames[i];
-				if (!(f.t > 0.0f && f.t < 1.0f)) {
-					continue;
-				}
-				const long long tickDone = tickFree + (long long)((rifeMs * 1.1 + 1.0) * ticksPerMs);
-				if (tickDone <= m_PresentSchedule.ReadyBy(f) - (long long)(madeMs * ticksPerMs) && m_FrameMaker.RifeAsk(f.t, k)) {
-					rifeOf[i] = k++;
-					tickFree = tickDone;
-				}
-			}
-			if (k) {
-				m_pDeviceContext->Flush();   // the pair's copies on their way: RIFE's queue waits for them
-				m_fgRifeFree = tickFree;
-			}
-		}
-	}
+	// RIFE's pictures were asked for when the picture was drawn (FgAhead); one asked for and not done
+	// when its refresh comes is EchoFG's.
+	const int (&rifeOf)[CFrameMaker::kMaxMade + 1] = m_fgRifeOf;
+	// A made picture is composed at once where it is shown from, and its texture is free for the
+	// next: one serves them all, and two in turn where VFG writes them, since CUDA waits for the
+	// last draw that read the one it is given.
+	const auto Slot = [&]() { return m_FrameMaker.MakesVfg() ? made & 1 : 0; };
 	const auto Make = [&](const int i) {
 		CPresentSchedule::Plan& f = frames[i];
 		if (!(f.t > 0.0f && f.t < 1.0f)) {
 			return 0;
 		}
+		// Not told when the first frame was due, on a picture the GPU was late with: asked again
+		// for each, or the ones after it, in time by then, are made between two shots.
+		if (cut < 0) {
+			cut = CadenceReadCut(nullptr);
+		}
 		// What comes short is counted once the generator has settled: its first pictures, while
 		// its model loads and the film finds its pace, are not what it costs.
-		const bool bCounted = m_fgWarm >= kFgWarm && !m_FrameMaker.VfgLoading();
+		const bool bCounted = m_fgWarm >= kFgWarm && !m_FrameMaker.VfgLoading() && !m_FrameMaker.RifeLoading();
 		m_fgWarm += m_fgWarm < kFgWarm ? 1 : 0;
 		m_fgPlanned += bCounted ? 1 : 0;
 		if (m_FrameMaker.MakesRife() && cut != 1 && bPair) {
 			m_FrameMaker.RifeFrame();
 		}
-		// RIFE's where it was asked for it: waited for until EchoFG would have no time left in its
-		// place, a millisecond at a time. Not the frame held back, which the render thread would wait
+		// RIFE's where it was asked for it: waited for until EchoFG has just the time left to make it in
+		// its place, a millisecond at a time. Not the frame held back, which the render thread would wait
 		// for before it draws the next picture: EchoFG's at once, and RIFE's in its place if it is done
 		// when the next picture's Render puts it in the back buffer (FgHeldByRife).
-		if (i < (int)std::size(rifeOf) && rifeOf[i] >= 0 && made < CFrameMaker::kMaxMade) {
+		if (i < (int)std::size(rifeOf) && rifeOf[i] >= 0 && cut != 1 && made < CFrameMaker::kMaxMade) {
 			const bool bHeld = i == n - 1;
-			const long long tickLatest = m_PresentSchedule.ReadyBy(f) - (long long)(madeMs * ticksPerMs);
+			const long long tickLatest = m_PresentSchedule.ReadyBy(f) - (long long)((madeMs + 1.0) * ticksPerMs);
 			for (;;) {
 				const long long tickNow = (long long)GetPreciseTick();
 				if (bHeld || m_FrameMaker.RifeDone(rifeOf[i]) || tickNow >= tickLatest || m_pFilter->m_filterState != State_Running) {
@@ -826,12 +861,12 @@ bool CDX11VideoProcessor::FgPresentFrames(const int n, CComPtr<ID3D11Texture2D>&
 				}
 				m_PreciseSleep.Sleep(std::min(1.0, (double)(tickLatest - tickNow) / ticksPerMs));
 			}
-			if (m_FrameMaker.TakeRife(m_pDeviceContext, rifeOf[i], made)) {
-				return made++;
+			if (m_FrameMaker.TakeRife(m_pDeviceContext, rifeOf[i], 0)) {
+				made++;
+				return 0;
 			}
 			if (bHeld) {
 				m_fgHeldRife = rifeOf[i];
-				m_fgHeldRifeIndex = made;   // where EchoFG makes it, below
 			}
 		}
 		const long long tickMade = std::max((long long)GetPreciseTick(), m_fgGpuFree) + (long long)(madeMs * ticksPerMs);
@@ -847,14 +882,16 @@ bool CDX11VideoProcessor::FgPresentFrames(const int n, CComPtr<ID3D11Texture2D>&
 					: std::wstring(L"not done in time"),
 				madeMs, m_PresentSchedule.Depth() + m_PresentSchedule.FrameQueue()));
 		}
-		if (cut == 1 || !bPair || !bInTime || made >= CFrameMaker::kMaxMade || !CadenceMake(f.t, made, made == 0)) {
+		const int slot = Slot();
+		if (cut == 1 || !bPair || !bInTime || made >= CFrameMaker::kMaxMade || !CadenceMake(f.t, slot, made == 0)) {
 			m_fgShort += (bInTime || cut == 1 || !bCounted) ? 0 : 1;
 			m_PresentSchedule.FrameNotMade(cut == 1);
 			f.t = f.t < 0.5f ? 0.0f : 1.0f;
 			return 0;
 		}
 		m_fgGpuFree = tickMade;
-		return made++;
+		made++;
+		return slot;
 	};
 
 	// Every frame but the last on its own refresh; the last composed and held.
@@ -893,7 +930,7 @@ bool CDX11VideoProcessor::FgPresentFrames(const int n, CComPtr<ID3D11Texture2D>&
 // more, fits in a refresh, the made picture taking a repeat's place. Judged before a hiccup needs
 // it, never on one: on what the model took as it was loaded, where that is far past a refresh
 // (the film playing stretches it), then on a picture made on the pair at hand and not shown
-// (CadenceTakePicture). Too slow, the model below, then EchoFG.
+// (CadenceTakePicture). Too slow, the model below, then OccFGv2, then EchoFG.
 void CDX11VideoProcessor::CadenceJudgeVfg()
 {
 	if (FgEvery() > 0 || CadenceSlips() != CADENCE_SLIPS_OnCutOrMade || !m_FrameMaker.MakesVfg() || m_dRefreshPeriodMs <= 0) {
@@ -907,12 +944,32 @@ void CDX11VideoProcessor::CadenceJudgeVfg()
 	}
 }
 
-// A hiccup VFG had no time for: two in a row, its model one step cheaper.
-void CDX11VideoProcessor::CadenceVfgShort(const bool bVfg)
+// A hiccup VFG had no time for, or OccFGv2, whether it makes them or stands in for VFG on that one:
+// two in a row, VFG's model one step cheaper, or EchoFG in OccFGv2's place.
+void CDX11VideoProcessor::CadenceShort(const bool bVfg)
 {
-	if (bVfg && ++m_cadenceVfgShort >= 2) {
-		CadenceVfgDown(L"had no time for two hiccups in a row");
+	if (++(bVfg ? m_cadenceShort : m_cadenceOwnShort) >= 2) {
+		if (bVfg) {
+			CadenceVfgDown(L"had no time for two hiccups in a row");
+		} else {
+			OccDown(L"cadence slips: no time for two hiccups in a row");
+		}
 	}
+}
+
+// OccFGv2 to EchoFG. False where EchoFG makes the pictures already.
+bool CDX11VideoProcessor::OccDown(const std::wstring& why)
+{
+	m_cadenceOwnShort = 0;
+	const double ms = m_FrameMaker.EchoMs();
+	if (!m_FrameMaker.StepDownOcc()) {
+		return false;
+	}
+	if (m_PacingTrace.Enabled()) {
+		m_PacingTrace.Note(std::format(L"{}, OccFGv2 taking {:.1f} ms each: EchoFG from here", why, ms));
+	}
+	UpdateStatsPresent();
+	return true;
 }
 
 // VFG's model one step cheaper for the hiccups (CFrameMaker::StepDown), why said in the trace. It
@@ -920,14 +977,14 @@ void CDX11VideoProcessor::CadenceVfgShort(const bool bVfg)
 void CDX11VideoProcessor::CadenceVfgDown(const std::wstring& why)
 {
 	const unsigned mode = m_FrameMaker.VfgMode();
-	m_cadenceVfgShort = 0;
+	m_cadenceShort = 0;
 	if (!m_FrameMaker.StepDown()) {
 		return;
 	}
 	if (m_PacingTrace.Enabled()) {
 		m_PacingTrace.Note(std::format(L"cadence slips: VFG {} {}; one step cheaper: {}", CFrameMaker::ModeName(mode), why,
 			m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg ? std::format(L"VFG {}", CFrameMaker::ModeName(m_FrameMaker.VfgMode()))
-				: std::wstring(L"EchoFG")));
+				: std::wstring(m_FrameMaker.OwnName())));
 	}
 	UpdateStatsPresent();
 }
@@ -941,17 +998,24 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 	}
 	const double ticksPerMs = GetPreciseTicksPerSecond() / 1000.0;
 	// Who makes it, and what that takes with a millisecond to spare: VFG where its model is
-	// loaded, and EchoFG on its own time for a hiccup VFG has no time for; EchoFG alone otherwise.
+	// loaded, and for a hiccup VFG has no time for OccFGv2 on its own time, or EchoFG once OccFGv2
+	// has had none either (CadenceShort); the same without VFG otherwise.
 	const bool bVfg = m_FrameMaker.MakesVfg();
 	const double vfgMs = bVfg ? m_FrameMaker.MadeMs() : 0.0;
 	const double echoMs = m_FrameMaker.EchoMs();
 	const auto TicksFor = [ticksPerMs](const double ms) { return (long long)((ms + 1.0) * ticksPerMs); };
 	const auto Who = [&](const bool bEcho) {
-		return bEcho ? std::format(L"EchoFG's {:.1f} ms", echoMs)
+		return bEcho ? std::format(L"{}'s {:.1f} ms", m_FrameMaker.OwnName(), echoMs)
 			: std::format(L"VFG {}'s {:.1f} ms", CFrameMaker::ModeName(m_FrameMaker.VfgMode()), vfgMs);
 	};
 	const bool bEchoQuicker = !bVfg || echoMs < vfgMs;
 	const long long waitTicks = TicksFor(bEchoQuicker ? echoMs : vfgMs);
+	const auto NoneInTime = [&] {   // the quicker had no time, and so neither had
+		if (bVfg) {
+			CadenceShort(true);
+		}
+		CadenceShort(false);
+	};
 	// A made picture shown late holds the picture before it a refresh more and then shows
 	// itself and this one a refresh each, which is worse than no made picture at all (a 4K film
 	// drawn by the shaders, measured in MPC-HC). So it is made only once the GPU is done with
@@ -968,57 +1032,38 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 			m_PacingTrace.Note(std::format(L"cadence slips: no interpolated frame, no time left for {}", Who(bEchoQuicker)));
 		}
 		m_bCadenceRetimeEcho = m_bCadenceRetimeEcho || bEchoQuicker;
-		CadenceVfgShort(bVfg);
+		NoneInTime();
 		return false;
 	}
-	bool bEchoFG = !bVfg;   // EchoFG makes it
+	bool bEchoFG = !bVfg;   // OccFGv2 makes it, or EchoFG
 	{
 		const long long tickLatest = m_PresentSchedule.ReadyBy(made) - waitTicks;
-		// A query of its own: the one WaitForScheduledPresent polls, ended once more here,
-		// never said done in time on a 4K film where this one says so after 15 to 19 ms.
-		if (!m_pCadenceDrawnQuery) {
-			const D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
-			m_pDevice->CreateQuery(&qd, &m_pCadenceDrawnQuery);
-		}
-		bool bDone = !m_pCadenceDrawnQuery;   // no query: by the estimate alone
-		if (m_pCadenceDrawnQuery) {
-			m_pDeviceContext->End(m_pCadenceDrawnQuery);
-			m_pDeviceContext->Flush();
-		}
-		while (!bDone) {
-			BOOL bQueryDone = FALSE;
-			const HRESULT hrDone = m_pDeviceContext->GetData(m_pCadenceDrawnQuery, &bQueryDone, sizeof(bQueryDone), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-			bDone = (hrDone == S_OK && bQueryDone) || FAILED(hrDone);
-			const long long tickNow = (long long)GetPreciseTick();
-			if (bDone || tickNow >= tickLatest || m_pFilter->m_filterState != State_Running) {
-				break;
-			}
-			m_PreciseSleep.Sleep(std::min(1.0, (double)(tickLatest - tickNow) / ticksPerMs));
-		}
-		if (!bDone || (long long)GetPreciseTick() > tickLatest) {
+		m_CadenceDone.Mark(m_pDevice, m_pDeviceContext);
+		m_CadenceDone.WaitUntil(m_pDeviceContext, m_PreciseSleep, tickLatest,
+			[this] { return m_pFilter->m_filterState == State_Running; });
+		// Nothing that can say so: by the estimate alone.
+		if (m_CadenceDone.Pending() || (long long)GetPreciseTick() > tickLatest) {
 			m_cadenceMadeFailed++;   // this picture took the GPU too long: a plain slip
 			if (m_PacingTrace.Enabled()) {
 				m_PacingTrace.Note(std::format(L"cadence slips: no interpolated frame, the picture after it drawn too late for {}",
 					Who(bEchoQuicker)));
 			}
-			CadenceVfgShort(bVfg);
+			NoneInTime();
 			return false;
 		}
 		// From now: the made picture's time against its refresh, as MadePlan reckons it; VFG's
-		// first, EchoFG's where VFG's does not fit.
+		// first, OccFGv2's or EchoFG's where VFG's does not fit.
 		const long long tickNow = (long long)GetPreciseTick();
 		double tNow = 0.5;
 		if (bVfg) {
 			made = m_PresentSchedule.MadePlan(tickNow + TicksFor(vfgMs), plan, tNow);
-			if (made.bValid) {
-				m_cadenceVfgShort = 0;
-			} else {
+			if (!made.bValid) {
 				bEchoFG = true;
 				tNow = 0.5;
 				if (m_PacingTrace.Enabled()) {
 					m_PacingTrace.Note(std::format(L"cadence slips: no time left for {}, {} instead", Who(false), Who(true)));
 				}
-				CadenceVfgShort(true);
+				CadenceShort(true);
 			}
 		}
 		if (bEchoFG) {
@@ -1030,6 +1075,7 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 			if (m_PacingTrace.Enabled()) {
 				m_PacingTrace.Note(std::format(L"cadence slips: no interpolated frame, no time left for {}", Who(true)));
 			}
+			CadenceShort(false);
 			return false;
 		}
 		t = tNow;
@@ -1074,32 +1120,17 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 	UNREFERENCED_PARAMETER(bMeasure);
 	m_tickPictureDone = 0;
 	MarkPictureSubmitted();
-	if (m_pCadenceDrawnQuery) {
-		m_pDeviceContext->End(m_pCadenceDrawnQuery);
-		m_pDeviceContext->Flush();
-	}
+	const CPresentPriority raised;
 	CPresentSchedule::Plan forWait = made;
 	forWait.tickDue = plan.tickDue;
 	WaitForScheduledPresent(forWait, false);
 	uint64_t tickDone = m_tickPictureDone;
-	if (!tickDone && m_pCadenceDrawnQuery) {
+	if (!tickDone) {
 		// Not done when its Present was due: still in time if done before the refresh (the one
 		// before it in a window, which the desktop composes), by the schedule's own guard, and
 		// presented at once then.
-		const long long tickLast = m_PresentSchedule.ReadyBy(made);
-		for (;;) {
-			BOOL bQueryDone = FALSE;
-			const HRESULT hrDone = m_pDeviceContext->GetData(m_pCadenceDrawnQuery, &bQueryDone, sizeof(bQueryDone), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-			const long long tickNow = (long long)GetPreciseTick();
-			if (hrDone == S_OK && bQueryDone) {
-				tickDone = (uint64_t)tickNow;
-				break;
-			}
-			if (FAILED(hrDone) || tickNow >= tickLast || m_pFilter->m_filterState != State_Running) {
-				break;
-			}
-			m_PreciseSleep.Sleep(std::min(1.0, (double)(tickLast - tickNow) / ticksPerMs));
-		}
+		tickDone = m_PictureDone.WaitUntil(m_pDeviceContext, m_PreciseSleep, m_PresentSchedule.ReadyBy(made),
+			[this] { return m_pFilter->m_filterState == State_Running; });
 	}
 	if (!tickDone) {
 		// Not done by its Present: EchoFG took longer than its median -- on a 4K film drawn by
@@ -1113,9 +1144,16 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 			m_PacingTrace.Note(std::format(L"cadence slips: interpolated frame left out, not done by its refresh ({} expected)",
 				Who(bEchoFG)));
 		}
-		CadenceVfgShort(!bEchoFG);
+		CadenceShort(!bEchoFG);
 		return false;
 	}
+	m_cadenceOwnShort = 0;
+	if (!bEchoFG) {
+		m_cadenceShort = 0;
+	}
+	// DXGI is next read after the drawn picture's Present, and may then name this one already: that
+	// the one before was never named says nothing.
+	m_PresentSchedule.UnjudgePending();
 
 	CPacingTrace::Picture row = traced;
 	if (bTrace) {
@@ -1129,26 +1167,13 @@ bool CDX11VideoProcessor::CadencePresentMade(const CPresentSchedule::Plan& plan,
 		ReadShownForTrace(row.before);
 	}
 
-	m_tickPresentCall = GetPreciseTick();
-	g_bPresent = true;
-	const HRESULT hr = m_pDXGISwapChain1->Present(1, 0);
-	g_bPresent = false;
-	const uint64_t tickReturn = GetPreciseTick();
-	DLogIf(FAILED(hr), L"CDX11VideoProcessor::CadencePresentMade() : Present() failed with error {}", HR2Str(hr));
-	if (SUCCEEDED(hr)) {
-		UINT presentId = 0;
-		if (SUCCEEDED(m_pDXGISwapChain1->GetLastPresentCount(&presentId))) {
-			m_PresentSchedule.Presented(presentId, made, (long long)m_tickPresentCall,
-				(double)(tickReturn - m_tickPresentCall) / ticksPerMs, tickDone != 0);
-		}
-	} else {
+	uint64_t tickReturn = 0;
+	const HRESULT hr = PresentFor(made, PresentInterval(made), tickDone != 0, tickReturn);
+	if (FAILED(hr)) {
 		m_cadenceMadeFailed++;
 	}
 	if (bTrace) {
-		row.tickPresentCall = (long long)m_tickPresentCall;
-		row.tickPresentReturn = (long long)tickReturn;
-		ReadShownForTrace(row.after);
-		m_PacingTrace.Add(row);
+		TracePresented(row, tickReturn, false);
 	}
 
 	// The pair and what was made from it, copied out for MPCVR_CADENCE_DUMP and written a
@@ -1229,4 +1254,132 @@ void CDX11VideoProcessor::WaitUntilTick(const long long tick)
 		m_PreciseSleep.Sleep(std::min(remainingMs, 10.0));
 	}
 	m_rtHeld += (REFERENCE_TIME)((GetPreciseTick() - tickStart) * 10000000.0 / GetPreciseTicksPerSecond());
+}
+
+// Render ahead, the cadence slips and the frame generation. True when the swap chain wants another
+// number of buffers for them (InitSwapChain).
+bool CDX11VideoProcessor::ConfigureFrames(const Settings_t& config)
+{
+	bool bScreenWanted = false;   // what the frame generation wants of the screen may have changed
+	bool bFgStopped = false;
+	bool changeBuffers = false;
+	if (config.bDlssRenderAhead != m_bDlssRenderAhead) {
+		m_bDlssRenderAhead = config.bDlssRenderAhead;
+		// So does the step the pictures were keeping, and the line that says how they are timed.
+		m_PresentSchedule.Flush();
+		m_bScheduled = false;
+		UpdateStatsPresent();
+		bScreenWanted = true;
+	}
+	if (config.iCadenceSlips != m_iCadenceSlips) {
+		// The pictures keep the cadence they have; only where its next slip goes changes.
+		m_iCadenceSlips = config.iCadenceSlips;
+		m_PresentSchedule.SetCadenceSlips(CadenceSlips());
+		CadenceReset();
+		UpdateStatsPresent();
+	}
+	if (config.iFrameGen != m_iFrameGen || config.iFrameGenTarget != m_iFrameGenTarget
+			|| config.iFrameGenVfgQuality != m_iFrameGenVfgQuality) {
+		// Another generator, or VFG's model, is told the frame maker at the next picture, and the
+		// schedule takes the new rate from the picture shown next.
+		if (config.iFrameGen != m_iFrameGen || config.iFrameGenVfgQuality != m_iFrameGenVfgQuality) {
+			m_bMadeGeneratorSet = false;
+		}
+		changeBuffers = (m_iFrameGen == FRAMEGEN_Off) != (config.iFrameGen == FRAMEGEN_Off);
+		bFgStopped = config.iFrameGen == FRAMEGEN_Off;
+		m_iFrameGen = config.iFrameGen;
+		m_iFrameGenTarget = config.iFrameGenTarget;
+		m_iFrameGenVfgQuality = config.iFrameGenVfgQuality;
+		m_PresentSchedule.SetCadenceSlips(CadenceSlips());
+		CadenceReset();
+		UpdateStatsPresent();
+		bScreenWanted = true;
+	}
+	if (bFgStopped && CadenceSlips() != CADENCE_SLIPS_OnCutOrMade) {
+		// Its generator and its pictures, hundreds of megabytes at 2160p, go with it; the hiccups'
+		// interpolated ones would ask for them again.
+		CadenceRelease(false);
+	}
+	if (bScreenWanted) {
+		// The screen follows at once while a film is open, on a thread of its own: this one holds
+		// the renderer's lock.
+		FgWantScreen();
+		if (m_pFilter->m_filterState != State_Stopped) {
+			ScreenRate::SettleSoon(0);
+		}
+	}
+	return changeBuffers;
+}
+
+// The frame generation draws the picture beside the back buffer, which holds the frame held
+// back from the picture before (FgPresentFrames): put there first, before this picture's work
+// on the GPU, it is ready by its refresh whatever this one costs. A redraw drops it.
+ID3D11Texture2D* CDX11VideoProcessor::FgDrawTarget(ID3D11Texture2D* pBackBuffer, const bool bNewPicture)
+{
+	if (m_bFgHeld && !bNewPicture) {
+		m_bFgHeld = false;
+	}
+	ID3D11Texture2D* pDrawTarget = pBackBuffer;
+	if (m_bFgHeld || (bNewPicture && FgEvery() > 0)) {
+		D3D11_TEXTURE2D_DESC bb = {};
+		pBackBuffer->GetDesc(&bb);
+		if (SUCCEEDED(m_TexFgDraw.CheckCreate(m_pDevice, bb.Format, bb.Width, bb.Height, Tex2D_DefaultShaderRTarget))) {
+			pDrawTarget = m_TexFgDraw.pTexture;
+		}
+		if (m_bFgHeld) {
+			if (pDrawTarget != pBackBuffer && m_TexFgHeld.desc.Width == bb.Width && m_TexFgHeld.desc.Height == bb.Height
+					&& m_TexFgHeld.desc.Format == bb.Format) {
+				if (!FgHeldByRife(pBackBuffer)) {
+					m_pDeviceContext->CopyResource(pBackBuffer, m_TexFgHeld.pTexture);
+				}
+			} else {
+				m_bFgHeld = false;   // another size, or nowhere to draw beside it
+			}
+		}
+	}
+	return pDrawTarget;
+}
+
+// The picture as drawn, before anything goes over it, for the cadence slips: whether
+// it opens a shot, and what a picture made before it would be made from. Timed with
+// the steps before it, while the statistics show.
+void CDX11VideoProcessor::CadenceAfterDraw(ID3D11Texture2D* pDrawn, const bool bNewPicture)
+{
+	m_bCadenceMeasured = false;
+	const bool bCadence = bNewPicture && (CadenceActive() || FgEvery() > 0) && !m_renderRect.IsRectEmpty();
+	if (bCadence && !m_bCadenceWasActive) {
+		CadenceReset();   // the last picture it kept may be from long before
+	}
+	m_bCadenceWasActive = bCadence;
+	if (bCadence) {
+		m_DlssStageTimes.Begin(m_pDeviceContext, CGpuStageTimes::Cadence);
+		CadenceTakePicture(pDrawn);
+		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Cadence);
+	}
+}
+
+// The frame generation: the frame held from the picture before on its refresh, the GPU drawing
+// this one meanwhile, then this picture's own frames, the last of them held in turn
+// (FgPresentFrames).
+bool CDX11VideoProcessor::FgPresentPicture(const int nFrames, CComPtr<ID3D11Texture2D>& pBackBuffer, ID3D11Texture2D* pDrawn,
+	const long long tickDue, const bool bTrace, const CPacingTrace::Picture& traced)
+{
+	m_bCadenceMadeQueued = false;
+	if (pDrawn == pBackBuffer.p) {
+		// Nowhere to draw beside the back buffer: a copy of it, which the frames are taken from.
+		D3D11_TEXTURE2D_DESC bb = {};
+		pBackBuffer->GetDesc(&bb);
+		if (FAILED(m_TexCadenceKeep.CheckCreate(m_pDevice, bb.Format, bb.Width, bb.Height, Tex2D_Default))) {
+			return false;
+		}
+		m_pDeviceContext->CopyResource(m_TexCadenceKeep.pTexture, pBackBuffer);
+		pDrawn = m_TexCadenceKeep.pTexture;
+	}
+	FgJudge();   // first: RIFE given up drops what it was asked
+	FgAhead(nFrames);
+	if ((m_bFgHeld && !FgPresentHeld(pBackBuffer, bTrace)) || !pBackBuffer
+			|| !FgPresentFrames(nFrames, pBackBuffer, pDrawn, tickDue, bTrace, traced)) {
+		return false;
+	}
+	return true;
 }

@@ -1,9 +1,9 @@
 # The reference numbers
 
-`run_all_report.txt` here is what the whole battery measured on 13 December 2026, on an
+`run_all_report.txt` here is what the whole battery measured on 24 December 2026, on an
 RTX 4060 (driver 621.40) with the Windows desktop in HDR, Windows' hardware-accelerated GPU
 scheduling on and NVIDIA's *Prefer maximum performance* set in the driver's global settings,
-all forty-nine steps green. The filter and the tools are the code of `bb12afe2`, as the
+all forty-nine steps green. The filter and the tools are the code of `b1b581c8`, as the
 report's commit line says, both built by MSVC 14.44. `run_all.cmd` masks
 the working folder and the user's profile in it (`<repo>`, `%USERPROFILE%`). It is the thing a
 merge from upstream is compared against, at step 8 of
@@ -38,6 +38,82 @@ down. The tables move with:
 So the baseline is a local artefact of a known-good state, not a universal truth. When a
 merge lands and the numbers are explained, replace this file with the new report — that is
 step 10.
+
+## 24 December 2026: the code of 3.6
+
+Against the report of the evening before (`eb36a337`), 4205 rows compared, 16 moved, none gone and 1 new, no
+failure in either; forty-nine steps, on the same machine, driver and saved settings. The code since is
+`29ca612f` to `b1b581c8`: a scene cut told again, the settings window's title, VFG giving way to OccFGv2 and
+OccFGv2 to EchoFG, and two switches for the tests.
+
+- The new row is of "the HDR curve's tune and the player's Play": one place more measured before Play stops
+  it. What the code since adds is told in verdicts and sentences, which the comparison does not count as rows:
+  the cut detector's answer read the one time the renderer reads it, 59 of 59 told at both sizes, and the
+  whole way down from VFG to EchoFG, both in "the picture made for a cadence slip".
+- 16 rows moved, none of them the code's:
+  - 11 of the logo step, its logos through x264 alone, as from one run to the next;
+  - 3 of "HDR settings changed while playing", 0.7 of a picture a second counted over a moment, and the Total
+    of the HDR curve's step, 0.1 ms;
+  - the pipeline's upload to done, 10.23 ms for 7.88: the three batteries before measured 11.71 to 12.40,
+    and the low one was that evening's.
+
+## 23 December 2026, evening: the deblocking network, OccFGv2 and Auto
+
+Against the report of that morning (`56e93939`), 4197 rows compared, 113 moved, 6 gone and 14 new, no
+failure in either; forty-nine steps, on the same machine, driver and saved settings. The code since is
+`56e93939` to `eb36a337`: six HDR buffers again, a stronger deblocking network, OccFGv2 beside EchoFG, the
+lists in the order of the last measures, *Working size*'s Auto.
+
+- The 14 new rows are Auto's, played on the times of the manual's tables, in "the cadence slips' schedule".
+- The 6 gone are of "the HDR curve's tune and the player's Stop", where the player plays again while the tune
+  measures and stops it: after nine places of sixteen this time, fifteen before. Those nine are
+  the same.
+- 113 rows moved:
+  - 53 of "artifact removal on film" and 8 of "artifact removal through the filter", the new network. Played
+    on the MPEG-2 picture it gains 0.39 to 0.43 dB, for 0.02 to 0.06, and leaves the grid at 1.20 to 1.21, for
+    1.41 to 1.46; PP7 is at 1.25 to 1.28;
+  - 6 more of the second, the network switched on under a paused picture: further from the picture before,
+    as it takes out more;
+  - 25 of the Settings page's five steps, the places of RAVU-zoom, EWA Lanczos4 Sharpest and Catmull-Rom,
+    and of FSRCNNX 16 and 8 AR, in their lists;
+  - 12 of the logo step, its logos through x264 alone, as from one run to the next;
+  - 3 of "HDR settings changed while playing", and 6 times: VFG's, the Total of the snapshot step, and the
+    pipeline's upload to done, back from 12.22 ms to 7.88, where it was on 13 December.
+
+## 23 December 2026, morning: the whole code gone over
+
+Against the report it replaces (`bb12afe2`, 13 December), 3941 rows compared, 252 moved, none gone
+and 256 new, no failure in either; forty-nine steps, as before. The machine, its driver and the
+filter's saved settings are those of 13 December. The code since is the audit's, `80f1bb7f` to
+`56e93939`: faults put right in the filters, two deblockings that keep the picture sharp, EchoFG and
+the motion made cheaper, pictures presented with a sync interval of 0, HDR output with three
+buffers, the settings in one table.
+
+- The 256 new rows, for most: "artifact removal on film" (159), the grid's filter and the network
+  beside PP7 and SPP; "artifact removal through the filter" (43 in each depth), the same two played,
+  and on every run that cleans nothing the settings changed under a paused picture and the 3D
+  conversion turned on in the middle of the film; "the generated 4:4:4 chroma pass" (24), the EWA
+  kernels; "the cadence slips' schedule" (8), refreshes the system misses; and "the dither before
+  output" (5), the dither put on by the last step.
+- 252 rows moved:
+  - 127 of "the cadence slips' schedule", none of them in truth: four tests came in the middle and
+    the rows after are matched some places off. Without those four the step is the same to the
+    character;
+  - 66 of "upscalers on film", all Lanczos3, which reads its second sample now: from -0.23 to +4.7
+    dB, and +0.9 on average;
+  - 30 of the Settings page's five steps, the places of Lanczos3, Catmull-Rom, Spline36 and Bicubic
+    sharp in their lists;
+  - 4 of "chroma through the filter", all Catmull-Rom's, 0.31 to 0.75 dB up;
+  - 3 times of the harness's own passes, the cleaned vectors worked out in 1.55 ms for 1.67;
+  - 11 of the logo step, its logos through x264, as from one run to the next; the largest 49.17 to
+    48.66 dB;
+  - 3 of "HDR settings changed while playing", one picture more or less in a window of 1.5 s;
+  - 1 of "the picture made for a cadence slip", the cell EchoFG works in, 2 to 4;
+  - 7 times: VFG's, which go between 6.3 and 6.9 ms from one run to the next with the harness of
+    either date; the Total of the snapshot step and of the HDR curve on an RTX Video HDR picture; and
+    the pipeline's upload to done, 7.96 to 12.22 ms. That last is the machine's: the harness of 13
+    December, run in turns with this one the same night, gave 11.4 to 13.0 ms and this one 11.4 to
+    12.4, the GPU's own time the same 7.8 in both reports.
 
 ## 13 December 2026: RIFE in the frame generation's list, OccFG out of it
 

@@ -99,6 +99,98 @@ private:
 	int m_late = 0;
 };
 
+// CGpuSpan
+//
+// What a stretch of a context's work takes the GPU from its first command to its last, whatever it
+// waits for in between -- another device's queue, the video processor's engine -- and whether or not
+// anybody waited for it to end: read some pictures later.
+class CGpuSpan
+{
+public:
+	void Begin(ID3D11Device* pDevice, ID3D11DeviceContext* pContext);
+	void End(ID3D11DeviceContext* pContext);        // nothing where none is open
+	double Read(ID3D11DeviceContext* pContext);     // the latest one done since the last call, ms; negative, none
+	void Release();
+
+private:
+	static constexpr int kSets = 6;
+	struct Set {
+		CComPtr<ID3D11Query> pDisjoint, pFirst, pLast;
+		bool bPending = false;
+	};
+	Set m_sets[kSets];
+	int m_open = -1;
+	int m_next = 0;       // the set to begin with next, and so the oldest
+};
+
+// CNRWorkingSize
+//
+// DLSS 5 NR's working size at Auto (Settings_t::iDlssNRWorkingScale). The network costs in
+// proportion to the pixels it is given, 60.7 ms for a 3840x2160 picture on an RTX 4060, and a
+// picture that takes longer to draw than a frame of the film lasts costs the next one: at the full
+// size half of a 4K film's pictures were left out. The viewer had to find by hand what fits.
+//
+// It is made smaller only for a film that loses pictures, which is seen and not foreseen: a card
+// that keeps up is left by its driver at the clock that takes, and its times then say it is almost
+// too slow. A card that loses pictures is at its full clock, and its times are to be believed: the
+// network's on its own queue and the whole picture's on the renderer's (CGpuSpan) give what the
+// rest of the chain takes, and the size is the largest, in steps of 5 %, that with the rest and the
+// pictures made for the frame generation stays under kShare of a frame; one step less at least.
+// The film is watched for its first ten seconds or so and the size changed kChanges times at most:
+// then it does not move, so that it cannot swing nor a moment's load shrink it for good. A change
+// makes the network start over, and some seven pictures go undrawn. What a card takes for a pixel
+// is kept for as long as the process lives, and the size with the film's own: the next film starts
+// at it.
+class CNRWorkingSize
+{
+public:
+	static constexpr int kSkip = 12;         // pictures not counted at first and after a change: render ahead finds its lead
+	static constexpr int kFirst = 12;        // then a first look, which a film that loses half its pictures needs no more for
+	static constexpr int kWatch = 48;        // and longer ones, for one that loses a few
+	static constexpr int kWatches = 4;
+	static constexpr int kChanges = 4;
+	static constexpr int kLostIn = 32;       // more than one in so many, and two at least
+	static constexpr double kShare = 0.85;   // at 0.9, a 4K film lost four pictures in a hundred (README-DLSS5.md, the table by size)
+	static constexpr double kLeadMs = 2.0;   // from the sample arriving to the GPU's first command, which the span does not see
+	static constexpr int kRaise = 10;        // not larger for less than this, which would hardly show
+	static constexpr int kMin = 50, kMax = 100, kStep = 5;   // DLSSNR_SCALE_*
+
+	// The picture the network is for and how long a frame lasts, 0 where nothing is to be chosen (no
+	// render ahead): 100 then. Nothing is done when they are the ones it has. bPicture: a picture says
+	// so, and not the film's type alone; a longer frame after one is then a film whose fields come and
+	// go, and is left. True: Percent changed.
+	bool SetFilm(UINT w, UINT h, double frameMs, bool bPicture);
+	// The chain has changed: watched again, from the size it is at, which may grow too.
+	void Again();
+	int Percent() const { return m_percent; }
+	bool Settled() const { return m_bSettled; }
+	// A new picture drawn: the latest times known, the whole's and the network's, negative where not;
+	// what else the GPU does in a frame's time; and the pictures lost since the film began. True:
+	// Percent changed, and the network is to be made again.
+	bool Add(double spanMs, double networkMs, double madeMs, unsigned lost);
+
+	static int Fit(double msPerMPixel, double othersMs, double frameMs, UINT w, UINT h);
+	static void Forget();                    // what the process keeps, for the bench
+
+private:
+	void Begin(bool bRaise);
+	void Look();
+	void Keep() const;
+
+	UINT m_w = 0, m_h = 0;
+	double m_frameMs = 0;
+	bool m_bPicture = false;                 // m_frameMs is a picture's word
+	int m_percent = 100;
+	bool m_bSettled = true;
+	bool m_bRaise = false;                   // it may grow, at the first look
+	int m_skip = 0;
+	int m_looks = 0;                         // done since the last change
+	int m_changes = 0;
+	int m_count = 0;                         // pictures in this look
+	unsigned m_lostBefore = 0;
+	std::vector<double> m_span, m_network;   // this look's
+};
+
 // Sleeps to about a millisecond whatever the system timer resolution, through a
 // high-resolution waitable timer (Windows 10 1803 and later), Sleep() otherwise.
 class CPreciseSleep
@@ -110,8 +202,12 @@ public:
 	CPreciseSleep& operator=(const CPreciseSleep&) = delete;
 
 	void Sleep(double ms);
+	// Until then, or until the event is raised.
+	void SleepOr(double ms, HANDLE hEvent);
 
 private:
+	bool Set(double ms);
+
 	HANDLE m_hTimer = nullptr;
 	bool m_bTried = false;
 };
@@ -212,6 +308,9 @@ public:
 	// seven times it happened and nowhere else, at three groups in a run as at five.
 	// Another fractional rate, 29.97 or 59.94 Hz, would beat with its own whole number: not
 	// measured. A mode of a whole number of hertz has no beat, and the rule is off.
+	// How long after its refresh a picture is given for DXGI to name it: it always had 5.6 ms after,
+	// the soonest it is asked (13 000 readings at 60 Hz in a window, 5 000 in MPC-HC's fullscreen).
+	static constexpr double kSeenAfterMs = 4.0;
 	static constexpr int kStuckGroup = 3;        // refreshes
 	static constexpr int kStuckRun = 4;
 	static constexpr double kStuckTolerance = 0.10;
@@ -329,9 +428,11 @@ public:
 
 	void Reset();   // another swap chain or another display mode
 	void Flush();   // the film goes on from somewhere else
+	// The pictures still on their way are not counted late for never having been seen: what comes
+	// next, or when DXGI is asked, does not tell the two apart.
+	void UnjudgePending();
 	// One of CadenceSlips. Kept across Reset and Flush.
 	void SetCadenceSlips(int mode);
-	int CadenceSlipsMode() const { return m_cadenceSlips; }
 	// What a made picture takes the GPU now, once the picture after it is drawn: where a 2
 	// of a 3:2 cadence leaves it too little time, a forced slip goes on a 3.
 	void SetMadeMs(double ms) { m_madeMs = ms; }
@@ -340,7 +441,8 @@ public:
 	// display mode's, until the refreshes themselves have said better. Returns how many
 	// refreshes DXGI's count was found off its own times by and gone by the times instead
 	// (negative: refreshes it did not count); 0 almost always.
-	int Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& stats, double nominalPeriodMs);
+	// tickNow: when DXGI was asked; 0, at the refresh it names.
+	int Seen(unsigned lastPresent, const DXGI_FRAME_STATISTICS& stats, double nominalPeriodMs, long long tickNow = 0);
 	// How many times DXGI gave off its refreshes' grid so far, its count gone by instead.
 	unsigned TimesOffGrid() const { return m_timesOffGrid; }
 	bool Ready(long long tickNow) const;
@@ -454,8 +556,10 @@ public:
 	// showed as a plain one.
 	void MadeLate();
 	// msInside: how long Present took to return. bReady: the GPU had finished the picture
-	// by then.
-	void Presented(unsigned presentId, const Plan& plan, long long tickCalled, double msInside, bool bReady);
+	// by then. bReplaceable: presented so that the next one takes its place if its refresh is
+	// missed (a sync interval of 0), which DXGI then says nothing of: the next is on time, and the
+	// count has gone past this one.
+	void Presented(unsigned presentId, const Plan& plan, long long tickCalled, double msInside, bool bReady, bool bReplaceable = false);
 	// The flips have begun to be held back (kStuckRun): once, and the count starts again.
 	bool FlipsStuck();
 	// The refreshes between two of the held-back flips: the display mode's rate over its
@@ -520,6 +624,8 @@ private:
 		bool bCounted = false;     // presented once the film had settled: late counts if it is
 		bool bReady = false;       // the GPU had finished it when Present was called
 		bool bFrame = false;       // the frame generation's
+		bool bReplaceable = false; // the next takes its place if it misses its refresh
+		bool bMissed = false;      // DXGI still named the one before when its refresh had come
 	};
 	// Room for every frame the frame generation presents between two drawn pictures, a few
 	// pictures' worth, while DXGI catches up with what reached the screen.

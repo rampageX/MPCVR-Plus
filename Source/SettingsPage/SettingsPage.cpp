@@ -27,11 +27,13 @@
 #include "SettingsPage.h"
 #include "Greying.h"
 #include "HostDialogTheme.h"
+#include "../SettingsField.h"
 #include "../HdrCurve.h"
 #include "../ShippedPresets.h"
 #include "../FrameGen/vfg/VfgGenerator.h"
 #include "../FrameGen/rife/RifeGenerator.h"
 #include "../FrameGen/ScreenRate.h"
+#include <span>
 
 #pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "comctl32.lib")
@@ -97,31 +99,187 @@ static std::wstring FlowDividerText(int divider)
 	return divider > 1 ? std::format(L"1/{}", divider) : std::wstring(divider ? L"Full" : L"Auto");
 }
 
-static int FlowDividerPos(int divider)
-{
-	for (int pos = 0; pos < (int)std::size(s_FlowNotches); pos++) {
-		if (s_FlowNotches[pos] == divider) {
-			return pos;
-		}
-	}
-	return (int)std::size(s_FlowNotches) - 1;   // Auto
-}
+// DLSS 5 NR's working size, per cent of the picture's, and Auto at the right end as above.
+static constexpr int s_ScaleNotches[] = { 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100, DLSSNR_SCALE_AUTO };
+static_assert(s_ScaleNotches[0] == DLSSNR_SCALE_MIN && s_ScaleNotches[1] == DLSSNR_SCALE_MIN + DLSSNR_SCALE_STEP
+	&& s_ScaleNotches[std::size(s_ScaleNotches) - 2] == DLSSNR_SCALE_MAX);
 
-static int FlowDividerAt(int pos)
-{
-	return s_FlowNotches[std::clamp(pos, 0, (int)std::size(s_FlowNotches) - 1)];
-}
-
-// DLSS 5 NR's working size, per cent of the picture's.
 static std::wstring ScaleText(int value)
 {
-	return std::format(L"{}%", value);
+	return value == DLSSNR_SCALE_AUTO ? std::wstring(L"Auto") : std::format(L"{}%", value);
+}
+
+// A value's notch; for one that has none, written by hand in the registry, the nearest there is.
+static int NotchPos(const std::span<const int> notches, const int value)
+{
+	const auto at = std::min_element(notches.begin(), notches.end(), [value](const int a, const int b) { return std::abs(a - value) < std::abs(b - value); });
+	return (int)(at - notches.begin());
+}
+
+static int NotchAt(const std::span<const int> notches, const int pos)
+{
+	return notches[std::clamp(pos, 0, (int)notches.size() - 1)];
 }
 
 // The video delay goes both ways, so it says which.
 static std::wstring DelayText(int ms)
 {
 	return ms ? std::format(L"{:+} ms", ms) : std::wstring(L"0 ms");
+}
+
+static std::wstring NumberText(int value)
+{
+	return std::to_wstring(value);
+}
+
+static std::wstring PercentText(int value)
+{
+	return std::format(L"{} %", value);
+}
+
+static std::wstring PixelsText(int value)
+{
+	return std::format(L"{} px", value);
+}
+
+// ---------------------------------------------------------------- the controls
+//
+// The field each control shows and sets, one table a kind of control. SetControls and
+// OnSectionMessage both walk them: written out in each, a pair missing in the first showed the
+// wrong value, and one missing in the second did nothing. By hand in both are the controls
+// that are more than a field: two boxes for the cadence slips, one list for the HDR output's
+// two fields, the bit depth, the HDR curve's values and preset, and the keys.
+//
+// bEnables: the control decides whether others still serve.
+
+struct Box {
+	int id;
+	BoolField field;
+	bool bEnables;
+};
+static constexpr Box g_boxes[] = {
+	{ IDC_CHECK1,                 BOOL_FIELD(bUseD3D11),            true  },
+	{ IDC_CHECK2,                 BOOL_FIELD(bShowStats),           false },
+	{ IDC_CHECK3,                 BOOL_FIELD(bDeintDouble),         false },
+	{ IDC_CHECK4,                 BOOL_FIELD(VPFmts.bOther),        true  },
+	{ IDC_CHECK5,                 BOOL_FIELD(bVPScaling),           true  },
+	{ IDC_CHECK7,                 BOOL_FIELD(VPFmts.bNV12),         true  },
+	{ IDC_CHECK8,                 BOOL_FIELD(VPFmts.bP01x),         true  },
+	{ IDC_CHECK9,                 BOOL_FIELD(VPFmts.bYUY2),         true  },
+	{ IDC_CHECK10,                BOOL_FIELD(bUseDither),           true  },
+	{ IDC_DITHER_MOVING,          BOOL_FIELD(bDitherMoving),        false },
+	{ IDC_DEBAND,                 BOOL_FIELD(bDeband),              true  },
+	{ IDC_HIDE_LOGO,              BOOL_FIELD(bHideLogo),            true  },
+	{ IDC_CHECK11,                BOOL_FIELD(bExclusiveFS),         false },
+	{ IDC_CHECK13,                BOOL_FIELD(bAdjustPresentTime),   false },
+	{ IDC_CHECK14,                BOOL_FIELD(bConvertToSdr),        true  },
+	{ IDC_CHECK15,                BOOL_FIELD(bVBlankBeforePresent), false },
+	{ IDC_CHECK16,                BOOL_FIELD(bReinitByDisplay),     false },
+	{ IDC_CHECK17,                BOOL_FIELD(bDeintBlend),          false },
+	{ IDC_CHECK18,                BOOL_FIELD(bHdrPreferDoVi),       false },
+	{ IDC_CHECK19,                BOOL_FIELD(bVPRTXVideoHDR),       false },
+	{ IDC_CHECK20,                BOOL_FIELD(bHdrLocalMeasurePeak), true  },
+	{ IDC_SDR_PEAK_CUTS,          BOOL_FIELD(bSdrPeakSceneCuts),    false },
+	{ IDC_DLSSNR_ENABLE,          BOOL_FIELD(bDlssNR),              true  },
+	{ IDC_CHECK21,                BOOL_FIELD(bDlssNRAutoMask),      true  },   // Skin detail follows it
+	{ IDC_CHECK23,                BOOL_FIELD(bDlssNRAfterUpscale),  true  },   // the cleaner's order follows it
+	{ IDC_CHECK25,                BOOL_FIELD(bDlssSR),              true  },
+	{ IDC_CHECK28,                BOOL_FIELD(bDlssSRDlaa),          false },
+	{ IDC_DLAA_AFTER,             BOOL_FIELD(bDlaaAfterScaling),    true  },
+	{ IDC_DLAA_AFTER_NR,          BOOL_FIELD(bDlaaAfterNR),         false },
+	{ IDC_HDRCURVE_ENABLE,        BOOL_FIELD(bHdrCurve),            true  },
+	{ IDC_CHECK29,                BOOL_FIELD(bUpscalingSmall),      true  },
+	{ IDC_CHECK26,                BOOL_FIELD(bDlssRenderAhead),     true  },
+	{ IDC_CHECK27,                BOOL_FIELD(bVPReplaceChroma),     true  },
+	{ IDC_SWAPCHAIN_RENEW,        BOOL_FIELD(bSwapChainRenew),      false },
+	{ IDC_MOTION_EDGE_AEGIS_HALF, BOOL_FIELD(bMotionEdgeAegisHalf), false },
+};
+
+// bPosition: the selected position is the value that gets saved, so the order of such a list
+// must never change: it is what the registry holds. The others carry their value as item
+// data and can be ordered freely (FillCombos).
+struct List {
+	int id;
+	IntField field;
+	bool bPosition;
+	bool bEnables;
+};
+static constexpr List g_lists[] = {
+	{ IDC_COMBO4,          INT_FIELD(iSwapEffect),             true,  false },
+	{ IDC_COMBO6,          INT_FIELD(iResizeStats),            true,  false },
+	{ IDC_COMBO7,          INT_FIELD(iHdrToggleDisplay),       true,  false },
+	{ IDC_COMBO8,          INT_FIELD(iVPSuperRes),             true,  true  },   // the artifact removal steps aside for it
+	{ IDC_COMBO9,          INT_FIELD(iVPDeinterlacing),        true,  true  },   // doubling the frame rate follows it
+	{ IDC_SHARPEN,         INT_FIELD(iSharpen),                true,  true  },
+	{ IDC_COMBO2,          INT_FIELD(iUpscaling),              false, false },
+	{ IDC_COMBO3,          INT_FIELD(iDownscaling),            false, false },
+	{ IDC_COMBO16,         INT_FIELD(iUpscalingSmall),         false, false },
+	{ IDC_COMBO5,          INT_FIELD(iChromaScaling),          false, false },
+	{ IDC_COMBO11,         INT_FIELD(iDlssNRStyle),            false, false },
+	{ IDC_COMBO12,         INT_FIELD(iDlssNRPreset),           false, false },
+	{ IDC_COMBO13,         INT_FIELD(iDlssNRToggleKey),        false, false },
+	{ IDC_COMBO15,         INT_FIELD(iDlssSRPreset),           false, false },
+	{ IDC_DLAA_PLACE,      INT_FIELD(iDlaaPlace),              false, true  },   // the order after DLSS 5 NR follows it
+	{ IDC_DLAA_PRESET,     INT_FIELD(iDlaaPreset),             false, false },
+	{ IDC_COMBO_DVTM,      INT_FIELD(iHdrDoviToneMappingType), false, false },
+	{ IDC_COMBO_SDRTM,     INT_FIELD(iSdrToneMappingType),     false, true  },
+	{ IDC_DEBLOCK,         INT_FIELD(iDeblock),                false, true  },
+	{ IDC_FRAMEGEN,        INT_FIELD(iFrameGen),               false, true  },   // the hiccup boxes follow it
+	{ IDC_FRAMEGEN_TARGET, INT_FIELD(iFrameGenTarget),         false, true  },   // the note beside it
+	{ IDC_FRAMEGEN_VFG,    INT_FIELD(iFrameGenVfgQuality),     false, false },
+	{ IDC_MOTION_DLSS,     INT_FIELD(iMotionSR),               false, false },
+	{ IDC_MOTION_NR,       INT_FIELD(iMotionNR),               false, false },
+	{ IDC_MOTION_DLAA,     INT_FIELD(iMotionDlaa),             false, false },
+	{ IDC_MOTION_MADE,     INT_FIELD(iMotionMade),             false, true  },   // Edge Aegis follows it
+};
+
+// The sliders' ranges and tics are in the setting's own values, step being what one position
+// is worth. bLive: applied as it is dragged, because it is set by eye or by ear with the film
+// playing. The DLSS ones are not: a settings round-trip per pixel of travel would recreate
+// state on every mouse move.
+constexpr int kNoTic = INT_MIN;
+struct Slider {
+	int id;
+	int idText;        // where its value is said, 0 for nowhere
+	IntField field;
+	int step;          // 0: the slider's own notches (Notches)
+	int lo, hi, tic;
+	int page;          // positions a click beside the thumb moves; 0: that and the arrow keys as they come
+	std::wstring (*say)(int value);
+	bool bLive;
+	bool bEnables;
+};
+static constexpr Slider g_sliders[] = {
+	{ IDC_SHARPEN_LEVEL,     IDC_SHARPEN_LEVEL_TEXT,     INT_FIELD(iSharpenLevel),         1, SHARPEN_LEVEL_MIN, SHARPEN_LEVEL_MAX, 1, 1, NumberText, false, false },
+	{ IDC_DEBLOCK_LEVEL,     IDC_DEBLOCK_LEVEL_TEXT,     INT_FIELD(iDeblockLevel),         1, CLEAN_LEVEL_MIN, CLEAN_LEVEL_MAX, 1, 1, NumberText, false, false },
+	{ IDC_DEBAND_LEVEL,      IDC_DEBAND_LEVEL_TEXT,      INT_FIELD(iDebandLevel),          1, CLEAN_LEVEL_MIN, CLEAN_LEVEL_MAX, 1, 1, NumberText, false, false },
+	{ IDC_LOGO_MARGIN,       IDC_LOGO_MARGIN_TEXT,       INT_FIELD(iLogoMargin),           1, LOGO_MARGIN_MIN, LOGO_MARGIN_MAX, 1, 1, PixelsText, false, false },
+	{ IDC_SLIDER1,           0,                          INT_FIELD(iHdrOsdBrightness),     1, 0, 2, 1, 0, nullptr, false, false },
+	{ IDC_SLIDER2,           IDC_EDIT1,                  INT_FIELD(iSDRDisplayNits),       SDR_NITS_STEP, SDR_NITS_MIN, SDR_NITS_MAX, SDR_NITS_DEF, 5, NumberText, true, false },
+	{ IDC_HDRCURVE_STRENGTH, IDC_HDRCURVE_STRENGTH_TEXT, INT_FIELD(iHdrCurveStrength),     1, HdrCurve::kStrengthMin, HdrCurve::kStrengthMax, HdrCurve::kStrengthDef, 10, PercentText, true, false },
+	{ IDC_SLIDER8,           IDC_EDIT10,                 INT_FIELD(iVideoDelay),           VIDEO_DELAY_STEP, VIDEO_DELAY_MIN, VIDEO_DELAY_MAX, 0, 5, DelayText, true, false },
+	{ IDC_SLIDER3,           IDC_EDIT3,                  INT_FIELD(iDlssNRIntensity),      1, DLSSNR_STR_MIN, DLSSNR_STR_MAX, DLSSNR_STR_DEF, 10, StrengthText, false, false },
+	{ IDC_SLIDER4,           IDC_EDIT4,                  INT_FIELD(iDlssNRLocalTone),      1, DLSSNR_STR_MIN, DLSSNR_STR_MAX, DLSSNR_STR_DEF, 10, StrengthText, false, false },
+	{ IDC_SLIDER5,           IDC_EDIT5,                  INT_FIELD(iDlssNRLocalStructure), 1, DLSSNR_STR_MIN, DLSSNR_STR_MAX, DLSSNR_STR_DEF, 10, StrengthText, false, false },
+	{ IDC_SLIDER6,           IDC_EDIT6,                  INT_FIELD(iDlssNRSkinStructure),  1, DLSSNR_SKIN_MIN, DLSSNR_STR_MAX, DLSSNR_STR_DEF, 10, StrengthText, false, false },
+	{ IDC_SLIDER7,           IDC_EDIT8,                  INT_FIELD(iDlssNRStabilizer),     1, DLSSNR_STAB_MIN, DLSSNR_STAB_MAX, kNoTic, 10, StabilizerText, false, true },
+	{ IDC_SLIDER9,           IDC_EDIT11,                 INT_FIELD(iDlssNRWorkingScale),   0, s_ScaleNotches[0], DLSSNR_SCALE_AUTO, kNoTic, 1, ScaleText, false, false },
+	{ IDC_SLIDER10,          IDC_EDIT12,                 INT_FIELD(iDlssNRFlowDivider),    0, s_FlowNotches[0], DLSSNR_FLOW_AUTO, kNoTic, 1, FlowDividerText, false, false },
+};
+
+static std::span<const int> Notches(const Slider& s)
+{
+	return s.id == IDC_SLIDER9 ? std::span<const int>(s_ScaleNotches) : std::span<const int>(s_FlowNotches);
+}
+
+static int SliderPos(const Slider& s, int value)
+{
+	return s.step ? value / s.step : NotchPos(Notches(s), value);
+}
+
+static int SliderValue(const Slider& s, int pos)
+{
+	return s.step ? pos * s.step : NotchAt(Notches(s), pos);
 }
 
 static HWND CreateHintWindow(HWND parent, int timePop)
@@ -160,7 +318,7 @@ static const struct {
 // Which section was being looked at when the page was last closed. It lives
 // beside the settings but is not one of them: Settings_t is append-only and
 // shared with upstream, and where the user had scrolled to is nobody's setting.
-// The filter's own key (OPT_REGKEY_VIDEORENDERER in VideoRenderer.cpp).
+// The filter's own key (OPT_REGKEY_VIDEORENDERER in VideoRendererSettings.cpp).
 static const wchar_t* const kRegKey = L"Software\\MPC-BE Filters\\MPC Video Renderer Plus";
 static const wchar_t* const kRegSection = L"SettingsPageSection";
 
@@ -270,8 +428,8 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		"Jinc2m) is enough at that size." },
 	{ IDC_COMBO3,
 		L"Reduces the picture where the shaders resize it.\n"
-		"Listed by measured quality, best first. The first three are close: Spline36 shows the least "
-		"ringing, Bicubic sharp the most contrast, Lanczos is in between." },
+		"Listed by measured quality, best first. Lanczos and Spline36 are close; Bicubic sharp gives "
+		"more contrast than the film has, and rings the most." },
 	{ IDC_CHECK25,
 		L"NVIDIA DLSS Super Resolution enlarges the picture in place of the video processor and the "
 		"Upscaling method, and cleans grain and compression noise as it does. Up to 4 times; the "
@@ -313,12 +471,14 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 	{ IDC_DEBLOCK,
 		L"Removes the 8x8 blocks and the ringing that strong compression leaves (DVDs, "
 		"standard-definition TV, XviD and DivX files).\n"
-		"PP7 is light. SPP takes out more and keeps more of the picture, for about three times the "
-		"GPU time. On clean video it only softens fine texture: leave it off for Blu-ray and good "
-		"encodes." },
+		"Neural Deblock: for H.264, HEVC and AV1 short of bits too, which leave large flat patches "
+		"instead. Smooths them and keeps detail. Heavier, at 4K above all.\n"
+		"Grid Deblock: looks for the 8x8 blocks first, and only touches their edges. A picture "
+		"without any, as most H.264 and HEVC films, is left exactly as it is. Very light.\n"
+		"PP7 and SPP soften the whole picture with the blocks." },
 	{ IDC_DEBLOCK_LEVEL,
-		L"Strength from 1 to 5: match it to how damaged the source is. Higher levels remove "
-		"stronger blocks, and more fine detail with them." },
+		L"Strength from 1 to 5: match it to how damaged the source is. 3 suits most.\n"
+		"With PP7 and SPP, higher levels take more fine detail with the blocks." },
 	{ IDC_DEBAND,
 		L"Smooths the steps that compression leaves in skies, walls and fades. Only differences of a "
 		"few levels are smoothed: edges and detail are kept." },
@@ -409,7 +569,8 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		"if that matches the pictures at least twice as well, so grain is not taken for motion. "
 		"Camera and Raw as for DLSS SR." },
 	{ IDC_MOTION_MADE,
-		L"The motion EchoFG's pictures are made on, for the frame generation and the hiccups alike. "
+		L"The motion EchoFG's and OccFGv2's pictures are made on, for the frame generation and the "
+		"hiccups alike. "
 		"NVIDIA VFG measures its own.\n"
 		"Auto (Raw), recommended: NVIDIA Optical Flow as it comes, or EchoStorm where it does not "
 		"run.\n"
@@ -443,14 +604,16 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		"-1.00 to 2.00." },
 	{ IDC_SLIDER9,
 		L"Size at which the network works, as a percentage of the picture. Its cost follows the number "
-		"of pixels: lower is much faster, for 4K video on mid-range cards.\n"
-		"Only the network works smaller: the picture keeps its own resolution." },
+		"of pixels: lower is much faster, for 4K video on mid-range cards. Only the network works "
+		"smaller: the picture keeps its own resolution.\n"
+		"Auto, recommended: 100%, and smaller if the film loses pictures on this card, found in its "
+		"first seconds. Needs render ahead (100% without). The statistics show the size chosen." },
 	{ IDC_BUTTON3,
 		L"Restores the recommended DLSS settings: the network's, the stabilizer's and 'Apply after "
 		"upscaling' (off), with DLSS SR's preset and DLAA box (Scaling tab) and the Picture cleaner's "
-		"preset and order with DLSS 5 NR (Detail tab).\n"
+		"preset and order with DLSS 5 NR (Detail tab), and the working size (Auto).\n"
 		"Kept: whether DLSS 5 NR, DLSS SR and the Picture cleaner are on and where it runs, the "
-		"toggle key, the DLL paths and the working size." },
+		"toggle key and the DLL paths." },
 
 	// HDR
 	{ IDC_CHECK18,
@@ -461,8 +624,8 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 	{ IDC_COMBO10,
 		L"How HDR video is output.\n"
 		"Passthrough: unchanged, the display tone maps it. Tone map: the renderer fits it to the "
-		"display's peak (Nits) and outputs HDR; Spline is the SDR conversion's Metadata curve brought "
-		"to that peak. Off: SDR, converted as the box on the right says.\n"
+		"display's peak (Nits) and outputs HDR. Spline and BT.2390 keep the brightness of ordinary "
+		"white; ACES darkens it. Off: SDR, converted as the box on the right says.\n"
 		"Needs an HDR display with Windows HDR on, or switched on below. RTX Video HDR needs "
 		"Passthrough or a tone map." },
 	{ IDC_CHECK20,
@@ -596,14 +759,18 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 	{ IDC_CADENCE_MADE,
 		L"When no change of shot comes in time, the hiccup's extra refresh shows a frame made between "
 		"the two pictures: NVIDIA VFG's where it runs, with the VFG model (Frame generation tab), "
-		"else EchoFG's. A model too slow for the screen steps down before the first hiccup, then to "
-		"EchoFG; a frame not ready in time leaves the plain hiccup. Direct3D feature level 11_1." },
+		"else OccFGv2's. Too slow for the screen, VFG's model steps down before the first hiccup, then "
+		"OccFGv2 takes over, then EchoFG; a frame not ready in time leaves the plain hiccup. Direct3D "
+		"feature level 11_1." },
 	{ IDC_FRAMEGEN,
 		L"Every refresh shows the film at its own moment, a picture made between the two drawn around "
 		"it: 24 fps on a 60Hz screen moves evenly, without the 3:2 judder.\n"
-		"Auto: NVIDIA VFG where it runs (RTX 40 and later, its runtime installed), EchoFG elsewhere. "
-		"NVIDIA VFG: VFG, EchoFG while its model loads; nothing where VFG cannot run. EchoFG: any "
-		"card with Direct3D feature level 11_1. RIFE: the RIFE network, for GPUs well above an RTX "
+		"Auto: NVIDIA VFG where it runs (RTX 40 and later, its runtime installed), OccFGv2 elsewhere. "
+		"NVIDIA VFG: the same, but nothing where VFG cannot run. OccFGv2: less "
+		"of a trail behind what moves than EchoFG, for 2.9 ms a picture against 0.5 at 1080p on an "
+		"RTX 4060. EchoFG: the lightest. Both on any card "
+		"with Direct3D feature level 11_1. Too slow for the GPU, VFG gives way to OccFGv2, and OccFGv2 "
+		"to EchoFG. RIFE: the RIFE network, for GPUs well above an RTX "
 		"4060, its own download (a folder RIFE beside the 64-bit filter), on NVIDIA's TensorRT for "
 		"RTX where it is in that folder, else on DirectML; each picture it has not made in time is "
 		"EchoFG's.\n"
@@ -612,8 +779,8 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		L"NVIDIA VFG's model, for the frame generation and the hiccups' interpolated frame "
 		"(Presentation tab). On an RTX 4060 at 1080p: low 1.1 ms a picture, medium 4.4, high 31.6, "
 		"too slow for 24 fps at 60Hz.\n"
-		"A model too slow for the screen steps down to the one below, then EchoFG, and the statistics "
-		"say so." },
+		"A model too slow for the screen steps down to the one below, then to OccFGv2, then to "
+		"EchoFG, and the statistics say so." },
 	{ IDC_FRAMEGEN_TARGET,
 		L"The pictures a second the frame generation shows. The screen is put at that rate as the film "
 		"starts -- 60 fps is 60Hz -- and back three seconds after it is closed; a player's own "
@@ -806,16 +973,18 @@ void CVRSettingsPPage::FillCombos()
 	Send(IDC_COMBO7, CB_ADDSTRING, 0, (LPARAM)L"Turn on/off in fullscreen");
 	Send(IDC_COMBO7, CB_ADDSTRING, 0, (LPARAM)L"Turn on/off");
 
-	// Both lists are shown best first, as they measured on ten film references
-	// brought from 1080p to 4K (tools/dlssnr_probe, --tchroma and --tupscale, the
-	// tables in README-DLSS5.md). The number each entry carries is what is saved, so
-	// the order can change without moving anybody's setting.
+	// Both lists are shown best first, as they measured on film (tools/dlssnr_probe,
+	// playback_test --chroma and --tupscale, the tables in README-DLSS5.md): the
+	// colour along the edges, then over the picture where two are a hundredth of a
+	// decibel apart; the finest detail, on film with its grain and its compression.
+	// The number each entry carries is what is saved, so the order can change without
+	// moving anybody's setting.
 	Combo_AddData(Item(IDC_COMBO5), L"EWA Lanczos Sharp",  CHROMA_EwaLanczosSharp);
 	Combo_AddData(Item(IDC_COMBO5), L"EWA Ginseng",        CHROMA_EwaGinseng);
 	Combo_AddData(Item(IDC_COMBO5), L"Jinc (EWA)",         CHROMA_Jinc);
-	Combo_AddData(Item(IDC_COMBO5), L"RAVU-zoom",          CHROMA_RAVU);
 	Combo_AddData(Item(IDC_COMBO5), L"EWA Lanczos4 Sharpest", CHROMA_EwaLanczos4Sharpest);
 	Combo_AddData(Item(IDC_COMBO5), L"Catmull-Rom",        CHROMA_CatmullRom);
+	Combo_AddData(Item(IDC_COMBO5), L"RAVU-zoom",          CHROMA_RAVU);
 	Combo_AddData(Item(IDC_COMBO5), L"FSRCNNX 8 AR",       CHROMA_FSRCNNX8AR);
 	Combo_AddData(Item(IDC_COMBO5), L"Bilinear",           CHROMA_Bilinear);
 	Combo_AddData(Item(IDC_COMBO5), L"Nearest-neighbor",   CHROMA_Nearest);
@@ -827,13 +996,13 @@ void CVRSettingsPPage::FillCombos()
 		Combo_AddData(Item(id), L"Anime4K CNN x2 M AR", UPSCALE_Anime4KAR);
 		Combo_AddData(Item(id), L"RAVU-zoom",          UPSCALE_RAVUZoom);
 		Combo_AddData(Item(id), L"FSRCNNX 16 AR",      UPSCALE_FSRCNNX16AR);
-		Combo_AddData(Item(id), L"FSRCNNX 8 AR",       UPSCALE_FSRCNNX8AR);
 		Combo_AddData(Item(id), L"FSRCNNX 16",         UPSCALE_FSRCNNX16);
+		Combo_AddData(Item(id), L"FSRCNNX 8 AR",       UPSCALE_FSRCNNX8AR);
 		Combo_AddData(Item(id), L"FSRCNNX 8",          UPSCALE_FSRCNNX8);
+		Combo_AddData(Item(id), L"Lanczos3",           UPSCALE_Lanczos3);
 		Combo_AddData(Item(id), L"Catmull-Rom",        UPSCALE_CatmullRom);
 		Combo_AddData(Item(id), L"Lanczos2",           UPSCALE_Lanczos2);
 		Combo_AddData(Item(id), L"Mitchell-Netravali", UPSCALE_Mitchell);
-		Combo_AddData(Item(id), L"Lanczos3",           UPSCALE_Lanczos3);
 		Combo_AddData(Item(id), L"Jinc2m",             UPSCALE_Jinc2);
 		Combo_AddData(Item(id), L"Nearest-neighbor",   UPSCALE_Nearest);
 	}
@@ -842,8 +1011,8 @@ void CVRSettingsPPage::FillCombos()
 	// item data so that order is free to change: it used to save the position it sat
 	// on, which is why it could not be sorted before.
 	Combo_AddData(Item(IDC_COMBO3), L"Lanczos",       DOWNSCALE_Lanczos);
-	Combo_AddData(Item(IDC_COMBO3), L"Bicubic sharp", DOWNSCALE_BicubicSharp);
 	Combo_AddData(Item(IDC_COMBO3), L"Spline36",      DOWNSCALE_Spline36);
+	Combo_AddData(Item(IDC_COMBO3), L"Bicubic sharp", DOWNSCALE_BicubicSharp);
 	Combo_AddData(Item(IDC_COMBO3), L"Bicubic",       DOWNSCALE_Bicubic);
 	Combo_AddData(Item(IDC_COMBO3), L"Bilinear",      DOWNSCALE_Bilinear);
 	Combo_AddData(Item(IDC_COMBO3), L"Hamming",       DOWNSCALE_Hamming);
@@ -860,12 +1029,12 @@ void CVRSettingsPPage::FillCombos()
 
 	Combo_AddData(Item(IDC_COMBO10), L"Off (SDR)", -1);
 	Combo_AddData(Item(IDC_COMBO10), L"Passthrough", 0);
+	Combo_AddData(Item(IDC_COMBO10), L"Tone map: Spline", 7);
 	Combo_AddData(Item(IDC_COMBO10), L"Tone map: ACES", 1);
 	Combo_AddData(Item(IDC_COMBO10), L"Tone map: Reinhard", 2);
 	Combo_AddData(Item(IDC_COMBO10), L"Tone map: Hable", 3);
 	Combo_AddData(Item(IDC_COMBO10), L"Tone map: Mobius", 4);
 	Combo_AddData(Item(IDC_COMBO10), L"Tone map: BT.2390", 5);
-	Combo_AddData(Item(IDC_COMBO10), L"Tone map: Spline", 7);
 
 	// Upstream 0.11's: 6 is ST 2094-10, 0 the method of the list above.
 	Combo_AddData(Item(IDC_COMBO_DVTM), L"ST 2094-10", 6);
@@ -877,8 +1046,9 @@ void CVRSettingsPPage::FillCombos()
 
 	// The frame generation: who makes the pictures, and the rates it may be held to.
 	Combo_AddData(Item(IDC_FRAMEGEN), L"Off",                     FRAMEGEN_Off);
-	Combo_AddData(Item(IDC_FRAMEGEN), L"Auto (VFG, else EchoFG)", FRAMEGEN_Auto);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"Auto (VFG, else OccFGv2)", FRAMEGEN_Auto);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"NVIDIA VFG",              FRAMEGEN_Vfg);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"OccFGv2",                 FRAMEGEN_OccFGv2);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"EchoFG",                  FRAMEGEN_EchoFG);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"RIFE (EchoFG when late)", FRAMEGEN_Rife);
 	Combo_AddData(Item(IDC_FRAMEGEN_VFG), L"Low",                  FRAMEGEN_VFG_Low);
@@ -910,16 +1080,13 @@ void CVRSettingsPPage::FillCombos()
 	Combo_AddData(Item(IDC_HDRCURVE_PRESET), L"Dark room",       HdrCurve::DarkRoom);
 	Combo_AddData(Item(IDC_HDRCURVE_PRESET), L"Punch",           HdrCurve::Punch);
 	Combo_AddData(Item(IDC_HDRCURVE_PRESET), L"Custom",          HdrCurve::Custom);
-	Send(IDC_HDRCURVE_STRENGTH, TBM_SETRANGE, 0, MAKELONG(HdrCurve::kStrengthMin, HdrCurve::kStrengthMax));
-	Send(IDC_HDRCURVE_STRENGTH, TBM_SETTIC, 0, HdrCurve::kStrengthDef);
-	// One per cent a key or a notch of the wheel, ten a click beside the thumb.
-	Send(IDC_HDRCURVE_STRENGTH, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_HDRCURVE_STRENGTH, TBM_SETPAGESIZE, 0, 10);
 	FillTuneKeyCombos();
 
 	Combo_AddData(Item(IDC_DEBLOCK), L"Off",                     DEBLOCK_Off);
-	Combo_AddData(Item(IDC_DEBLOCK), L"PP7 (light)",             DEBLOCK_PP7);
-	Combo_AddData(Item(IDC_DEBLOCK), L"SPP (for a powerful GPU)", DEBLOCK_SPP);
+	Combo_AddData(Item(IDC_DEBLOCK), L"Neural Deblock",          DEBLOCK_Net);
+	Combo_AddData(Item(IDC_DEBLOCK), L"Grid Deblock (DVD, XviD, DivX)", DEBLOCK_Grid);
+	Combo_AddData(Item(IDC_DEBLOCK), L"PP7 (soft)",              DEBLOCK_PP7);
+	Combo_AddData(Item(IDC_DEBLOCK), L"SPP (soft)",              DEBLOCK_SPP);
 
 	Combo_AddData(Item(IDC_COMBO11), L"Default",   DLSSNR_STYLE_Default);
 	Combo_AddData(Item(IDC_COMBO11), L"Natural",   DLSSNR_STYLE_Natural);
@@ -959,98 +1126,54 @@ void CVRSettingsPPage::FillCombos()
 		Combo_AddData(Item(IDC_COMBO13), k.name, k.vk);
 	}
 
-	// Sliders and their ranges.
-	Send(IDC_SHARPEN_LEVEL, TBM_SETRANGE, 0, MAKELONG(SHARPEN_LEVEL_MIN, SHARPEN_LEVEL_MAX));
-	Send(IDC_SHARPEN_LEVEL, TBM_SETTIC, 0, 1);
-	Send(IDC_SHARPEN_LEVEL, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_SHARPEN_LEVEL, TBM_SETPAGESIZE, 0, 1);
-	Send(IDC_LOGO_MARGIN, TBM_SETRANGE, 0, MAKELONG(LOGO_MARGIN_MIN, LOGO_MARGIN_MAX));
-	Send(IDC_LOGO_MARGIN, TBM_SETTIC, 0, 1);
-	Send(IDC_LOGO_MARGIN, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_LOGO_MARGIN, TBM_SETPAGESIZE, 0, 1);
-	for (const int id : { IDC_DEBLOCK_LEVEL, IDC_DEBAND_LEVEL }) {
-		Send(id, TBM_SETRANGE, 0, MAKELONG(CLEAN_LEVEL_MIN, CLEAN_LEVEL_MAX));
-		Send(id, TBM_SETTIC, 0, 1);
-		Send(id, TBM_SETLINESIZE, 0, 1);
-		Send(id, TBM_SETPAGESIZE, 0, 1);
+	// The sliders' ranges, by their two ends: one that goes below zero does not fit the two
+	// words of TBM_SETRANGE. And the slider is told to redraw with it: for the video delay
+	// zero is where it starts and where it is most often set, a position that has not changed
+	// moves nothing, and the thumb stayed at the left end, where zero was in the range it was
+	// made with.
+	for (const auto& s : g_sliders) {
+		Send(s.id, TBM_SETRANGEMIN, FALSE, SliderPos(s, s.lo));
+		Send(s.id, TBM_SETRANGEMAX, TRUE, SliderPos(s, s.hi));
+		if (s.tic != kNoTic) {
+			Send(s.id, TBM_SETTIC, 0, SliderPos(s, s.tic));
+		}
+		if (s.page) {
+			Send(s.id, TBM_SETLINESIZE, 0, 1);        // arrow keys, and a notch of the wheel
+			Send(s.id, TBM_SETPAGESIZE, 0, s.page);   // clicks on the trackbar's channel
+		}
 	}
-
-	Send(IDC_SLIDER1, TBM_SETRANGE, 0, MAKELONG(0, 2));
-	Send(IDC_SLIDER1, TBM_SETTIC, 0, 1);
-
-	Send(IDC_SLIDER2, TBM_SETRANGE, 0, MAKELONG(SDR_NITS_MIN / SDR_NITS_STEP, SDR_NITS_MAX / SDR_NITS_STEP));
-	Send(IDC_SLIDER2, TBM_SETTIC, 0, SDR_NITS_DEF / SDR_NITS_STEP);
-	Send(IDC_SLIDER2, TBM_SETLINESIZE, 0, 1); // arrow keys
-	Send(IDC_SLIDER2, TBM_SETPAGESIZE, 0, 5); // clicks on the trackbar's channel
-
-	for (const int id : { IDC_SLIDER3, IDC_SLIDER4, IDC_SLIDER5, IDC_SLIDER6 }) {
-		const int minimum = (id == IDC_SLIDER6) ? DLSSNR_SKIN_MIN : DLSSNR_STR_MIN;
-		Send(id, TBM_SETRANGE, 0, MAKELONG(minimum, DLSSNR_STR_MAX));
-		Send(id, TBM_SETTIC, 0, DLSSNR_STR_DEF);
-		Send(id, TBM_SETLINESIZE, 0, 1);
-		Send(id, TBM_SETPAGESIZE, 0, 10);
-	}
-	Send(IDC_SLIDER7, TBM_SETRANGE, 0, MAKELONG(DLSSNR_STAB_MIN, DLSSNR_STAB_MAX));
-	Send(IDC_SLIDER7, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_SLIDER7, TBM_SETPAGESIZE, 0, 10);
-	// 1/4, 1/3, 1/2, 2/3, Full and Auto from left to right (s_FlowNotches).
-	Send(IDC_SLIDER10, TBM_SETRANGE, 0, MAKELONG(0, FlowDividerPos(DLSSNR_FLOW_AUTO)));
-	Send(IDC_SLIDER10, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_SLIDER10, TBM_SETPAGESIZE, 0, 1);
-	// In steps of the slider's: the positions are the steps.
-	Send(IDC_SLIDER9, TBM_SETRANGE, 0, MAKELONG(DLSSNR_SCALE_MIN / DLSSNR_SCALE_STEP, DLSSNR_SCALE_MAX / DLSSNR_SCALE_STEP));
-	Send(IDC_SLIDER9, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_SLIDER9, TBM_SETPAGESIZE, 0, 1);
-
-	// A range that goes below zero does not fit the two words of TBM_SETRANGE. And
-	// the slider is told to redraw with it: zero is where it starts and where it is
-	// most often set, a position that has not changed moves nothing, and the thumb
-	// stayed at the left end, where zero was in the range it was made with.
-	Send(IDC_SLIDER8, TBM_SETRANGEMIN, FALSE, VIDEO_DELAY_MIN / VIDEO_DELAY_STEP);
-	Send(IDC_SLIDER8, TBM_SETRANGEMAX, TRUE, VIDEO_DELAY_MAX / VIDEO_DELAY_STEP);
-	Send(IDC_SLIDER8, TBM_SETTIC, 0, 0);
-	Send(IDC_SLIDER8, TBM_SETLINESIZE, 0, 1);
-	Send(IDC_SLIDER8, TBM_SETPAGESIZE, 0, 5);
 }
 
 void CVRSettingsPPage::SetControls()
 {
-	SetCheck(IDC_CHECK1,  m_SetsPP.bUseD3D11);
-	SetCheck(IDC_CHECK2,  m_SetsPP.bShowStats);
+	for (const auto& b : g_boxes) {
+		SetCheck(b.id, b.field(m_SetsPP));
+	}
+	for (const auto& l : g_lists) {
+		if (l.bPosition) {
+			Send(l.id, CB_SETCURSEL, l.field(m_SetsPP), 0);
+		} else {
+			Combo_SelectData(Item(l.id), l.field(m_SetsPP));
+		}
+	}
+	for (const auto& s : g_sliders) {
+		const int value = s.field(m_SetsPP);
+		Send(s.id, TBM_SETPOS, TRUE, SliderPos(s, value));
+		if (s.idText) {
+			SetText(s.idText, s.say(value).c_str());
+		}
+	}
+
+	// SR's and NR's lists offer no Camera, their Auto: a value set elsewhere shows as it.
+	if (m_SetsPP.iMotionSR != MOTION_VEC_Raw) {
+		Combo_SelectData(Item(IDC_MOTION_DLSS), MOTION_VEC_Auto);
+	}
+	if (m_SetsPP.iMotionNR != MOTION_VEC_Raw) {
+		Combo_SelectData(Item(IDC_MOTION_NR), MOTION_VEC_Auto);
+	}
+	ShowFrameGenStatus();
+
 	Combo_SelectData(Item(IDC_COMBO1), m_SetsPP.iTexFormat);
-
-	SetCheck(IDC_CHECK7,  m_SetsPP.VPFmts.bNV12);
-	SetCheck(IDC_CHECK8,  m_SetsPP.VPFmts.bP01x);
-	SetCheck(IDC_CHECK9,  m_SetsPP.VPFmts.bYUY2);
-	SetCheck(IDC_CHECK4,  m_SetsPP.VPFmts.bOther);
-	Send(IDC_COMBO9, CB_SETCURSEL, m_SetsPP.iVPDeinterlacing, 0);
-	SetCheck(IDC_CHECK3,  m_SetsPP.bDeintDouble);
-	SetCheck(IDC_CHECK17, m_SetsPP.bDeintBlend);
-
-	SetCheck(IDC_CHECK5,  m_SetsPP.bVPScaling);
-	Send(IDC_COMBO8, CB_SETCURSEL, m_SetsPP.iVPSuperRes, 0);
-	Combo_SelectData(Item(IDC_COMBO2), m_SetsPP.iUpscaling);
-	SetCheck(IDC_CHECK29, m_SetsPP.bUpscalingSmall);
-	Combo_SelectData(Item(IDC_COMBO16), m_SetsPP.iUpscalingSmall);
-	Combo_SelectData(Item(IDC_COMBO3), m_SetsPP.iDownscaling);
-
-	Combo_SelectData(Item(IDC_COMBO5), m_SetsPP.iChromaScaling);
-	SetCheck(IDC_CHECK27, m_SetsPP.bVPReplaceChroma);
-
-	Send(IDC_SHARPEN, CB_SETCURSEL, m_SetsPP.iSharpen, 0);
-	Send(IDC_SHARPEN_LEVEL, TBM_SETPOS, 1, m_SetsPP.iSharpenLevel);
-	SetText(IDC_SHARPEN_LEVEL_TEXT, std::to_wstring(m_SetsPP.iSharpenLevel).c_str());
-	SetCheck(IDC_CHECK10, m_SetsPP.bUseDither);
-	SetCheck(IDC_DITHER_MOVING, m_SetsPP.bDitherMoving);
-	Combo_SelectData(Item(IDC_DEBLOCK), m_SetsPP.iDeblock);
-	Send(IDC_DEBLOCK_LEVEL, TBM_SETPOS, 1, m_SetsPP.iDeblockLevel);
-	SetText(IDC_DEBLOCK_LEVEL_TEXT, std::to_wstring(m_SetsPP.iDeblockLevel).c_str());
-	SetCheck(IDC_DEBAND, m_SetsPP.bDeband);
-	SetCheck(IDC_HIDE_LOGO, m_SetsPP.bHideLogo);
-	Send(IDC_LOGO_MARGIN, TBM_SETPOS, 1, m_SetsPP.iLogoMargin);
-	SetText(IDC_LOGO_MARGIN_TEXT, std::format(L"{} px", m_SetsPP.iLogoMargin).c_str());
-	Send(IDC_DEBAND_LEVEL, TBM_SETPOS, 1, m_SetsPP.iDebandLevel);
-	SetText(IDC_DEBAND_LEVEL_TEXT, std::to_wstring(m_SetsPP.iDebandLevel).c_str());
 
 	if (m_SetsPP.bHdrPassthrough) {
 		Combo_SelectData(Item(IDC_COMBO10), 0);
@@ -1059,83 +1182,19 @@ void CVRSettingsPPage::SetControls()
 	} else {
 		Combo_SelectData(Item(IDC_COMBO10), -1);
 	}
-	SetCheck(IDC_CHECK20, m_SetsPP.bHdrLocalMeasurePeak);
-	Combo_SelectData(Item(IDC_COMBO_DVTM), m_SetsPP.iHdrDoviToneMappingType);
-	SetCheck(IDC_CHECK18, m_SetsPP.bHdrPreferDoVi);
-	SetCheck(IDC_CHECK14, m_SetsPP.bConvertToSdr);
-	Combo_SelectData(Item(IDC_COMBO_SDRTM), m_SetsPP.iSdrToneMappingType);
-	SetCheck(IDC_SDR_PEAK_CUTS, m_SetsPP.bSdrPeakSceneCuts);
-	SetCheck(IDC_CHECK19, m_SetsPP.bVPRTXVideoHDR);
-	Send(IDC_COMBO7, CB_SETCURSEL, m_SetsPP.iHdrToggleDisplay, 0);
-	Send(IDC_SLIDER1, TBM_SETPOS, 1, m_SetsPP.iHdrOsdBrightness);
-	Send(IDC_SLIDER2, TBM_SETPOS, 1, m_SetsPP.iSDRDisplayNits / SDR_NITS_STEP);
-	SetText(IDC_EDIT1, std::to_wstring(m_SetsPP.iSDRDisplayNits).c_str());
 	m_SetsPP.iHdrDisplayMaxNits = discard<int>(m_SetsPP.iHdrDisplayMaxNits, HDR_NITS_DEF, HDR_NITS_MIN, HDR_NITS_MAX);
 	SetText(IDC_EDIT_DISPLAYMAX, std::to_wstring(m_SetsPP.iHdrDisplayMaxNits).c_str());
 
-	SetCheck(IDC_HDRCURVE_ENABLE, m_SetsPP.bHdrCurve);
 	Combo_SelectData(Item(IDC_HDRCURVE_PRESET), m_SetsPP.iHdrCurvePreset);
-	Send(IDC_HDRCURVE_STRENGTH, TBM_SETPOS, TRUE, m_SetsPP.iHdrCurveStrength);
-	SetText(IDC_HDRCURVE_STRENGTH_TEXT, std::format(L"{} %", m_SetsPP.iHdrCurveStrength).c_str());
 	ShowHdrCurveValues();
 	Combo_SelectData(Item(IDC_HDRCURVE_TUNE_KEY), m_SetsPP.iHdrCurveTuneKey & 0xFF);
 	Combo_SelectData(Item(IDC_HDRCURVE_TUNE_MOD), m_SetsPP.iHdrCurveTuneKey & ~0xFF);
 
-	Send(IDC_COMBO4, CB_SETCURSEL, m_SetsPP.iSwapEffect, 0);
-	SetCheck(IDC_CHECK11, m_SetsPP.bExclusiveFS);
-	SetCheck(IDC_CHECK15, m_SetsPP.bVBlankBeforePresent);
-	SetCheck(IDC_CHECK13, m_SetsPP.bAdjustPresentTime);
-	SetCheck(IDC_CHECK16, m_SetsPP.bReinitByDisplay);
-	SetCheck(IDC_CHECK26, m_SetsPP.bDlssRenderAhead);
 	SetCheck(IDC_CADENCE_CUT, m_SetsPP.iCadenceSlips != CADENCE_SLIPS_Off);
 	SetCheck(IDC_CADENCE_MADE, m_SetsPP.iCadenceSlips == CADENCE_SLIPS_OnCutOrMade);
-	SetCheck(IDC_SWAPCHAIN_RENEW, m_SetsPP.bSwapChainRenew);
-	Combo_SelectData(Item(IDC_FRAMEGEN), m_SetsPP.iFrameGen);
-	Combo_SelectData(Item(IDC_FRAMEGEN_VFG), m_SetsPP.iFrameGenVfgQuality);
-	Combo_SelectData(Item(IDC_FRAMEGEN_TARGET), m_SetsPP.iFrameGenTarget);
-	ShowFrameGenStatus();
-	// SR's and NR's lists offer no Camera, their Auto: a value set elsewhere shows as it.
-	Combo_SelectData(Item(IDC_MOTION_DLSS), m_SetsPP.iMotionSR == MOTION_VEC_Raw ? MOTION_VEC_Raw : MOTION_VEC_Auto);
-	Combo_SelectData(Item(IDC_MOTION_NR), m_SetsPP.iMotionNR == MOTION_VEC_Raw ? MOTION_VEC_Raw : MOTION_VEC_Auto);
-	Combo_SelectData(Item(IDC_MOTION_DLAA), m_SetsPP.iMotionDlaa);
-	Combo_SelectData(Item(IDC_MOTION_MADE), m_SetsPP.iMotionMade);
-	SetCheck(IDC_MOTION_EDGE_AEGIS_HALF, m_SetsPP.bMotionEdgeAegisHalf);
-	Send(IDC_COMBO6, CB_SETCURSEL, m_SetsPP.iResizeStats, 0);
-	Send(IDC_SLIDER8, TBM_SETPOS, TRUE, (LPARAM)(m_SetsPP.iVideoDelay / VIDEO_DELAY_STEP));
-	SetText(IDC_EDIT10, DelayText(m_SetsPP.iVideoDelay).c_str());
 
-	SetCheck(IDC_DLSSNR_ENABLE, m_SetsPP.bDlssNR);
-	SetCheck(IDC_CHECK21, m_SetsPP.bDlssNRAutoMask);
-	SetCheck(IDC_CHECK23, m_SetsPP.bDlssNRAfterUpscale);
-	Combo_SelectData(Item(IDC_COMBO11), m_SetsPP.iDlssNRStyle);
-	Combo_SelectData(Item(IDC_COMBO12), m_SetsPP.iDlssNRPreset);
-	Combo_SelectData(Item(IDC_COMBO13), m_SetsPP.iDlssNRToggleKey);
-
-	const struct { int idSlider; int idEdit; int value; bool bStrength; } sliders[] = {
-		{ IDC_SLIDER3, IDC_EDIT3, m_SetsPP.iDlssNRIntensity,      true  },
-		{ IDC_SLIDER4, IDC_EDIT4, m_SetsPP.iDlssNRLocalTone,      true  },
-		{ IDC_SLIDER5, IDC_EDIT5, m_SetsPP.iDlssNRLocalStructure, true  },
-		{ IDC_SLIDER6, IDC_EDIT6, m_SetsPP.iDlssNRSkinStructure,  true  },
-		{ IDC_SLIDER7, IDC_EDIT8, m_SetsPP.iDlssNRStabilizer,     false },
-	};
-	for (const auto& s : sliders) {
-		Send(s.idSlider, TBM_SETPOS, TRUE, (LPARAM)s.value);
-		SetText(s.idEdit, (s.bStrength ? StrengthText(s.value) : StabilizerText(s.value)).c_str());
-	}
-	Send(IDC_SLIDER10, TBM_SETPOS, TRUE, (LPARAM)FlowDividerPos(m_SetsPP.iDlssNRFlowDivider));
-	SetText(IDC_EDIT12, FlowDividerText(m_SetsPP.iDlssNRFlowDivider).c_str());
-	Send(IDC_SLIDER9, TBM_SETPOS, TRUE, (LPARAM)(m_SetsPP.iDlssNRWorkingScale / DLSSNR_SCALE_STEP));
-	SetText(IDC_EDIT11, ScaleText(m_SetsPP.iDlssNRWorkingScale).c_str());
 	SetText(IDC_EDIT7, m_SetsPP.szDlssNRDllPath);
-
-	SetCheck(IDC_CHECK25, m_SetsPP.bDlssSR);
-	SetCheck(IDC_CHECK28, m_SetsPP.bDlssSRDlaa);
-	Combo_SelectData(Item(IDC_COMBO15), m_SetsPP.iDlssSRPreset);
 	SetText(IDC_EDIT9, m_SetsPP.szDlssSRDllPath);
-	SetCheck(IDC_DLAA_AFTER, m_SetsPP.bDlaaAfterScaling);
-	Combo_SelectData(Item(IDC_DLAA_PLACE), m_SetsPP.iDlaaPlace);
-	Combo_SelectData(Item(IDC_DLAA_PRESET), m_SetsPP.iDlaaPreset);
-	SetCheck(IDC_DLAA_AFTER_NR, m_SetsPP.bDlaaAfterNR);
 }
 
 void CVRSettingsPPage::EnableControls()
@@ -1443,24 +1502,7 @@ HRESULT CVRSettingsPPage::OnActivate()
 
 	FillCombos();
 
-	// Show whether each DLSS session actually came up, and why not if it did not.
-	{
-		const struct { const char* field; int id; } statuses[] = {
-			{ "dlssStatus",   IDC_STATIC28 },
-			{ "dlssSRStatus", IDC_STATIC38 },
-		};
-		for (const auto& s : statuses) {
-			std::wstring status;
-			if (CComQIPtr<IExFilterConfig> pIExFilterConfig = m_pVideoRenderer.p) {
-				LPWSTR pstr = nullptr;
-				if (S_OK == pIExFilterConfig->Flt_GetString(s.field, &pstr, nullptr) && pstr) {
-					status = pstr;
-					CoTaskMemFree(pstr);
-				}
-			}
-			SetText(s.id, status.empty() ? L"" : (L"Status: " + status).c_str());
-		}
-	}
+	ShowDlssStatuses();
 	ShowLogoStatus();
 
 	SetControls();
@@ -1560,7 +1602,7 @@ INT_PTR CVRSettingsPPage::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, 
 				SetCheck(IDC_HDRCURVE_ENABLE, m_SetsPP.bHdrCurve);
 				Combo_SelectData(Item(IDC_HDRCURVE_PRESET), m_SetsPP.iHdrCurvePreset);
 				Send(IDC_HDRCURVE_STRENGTH, TBM_SETPOS, TRUE, m_SetsPP.iHdrCurveStrength);
-				SetText(IDC_HDRCURVE_STRENGTH_TEXT, std::format(L"{} %", m_SetsPP.iHdrCurveStrength).c_str());
+				SetText(IDC_HDRCURVE_STRENGTH_TEXT, PercentText(m_SetsPP.iHdrCurveStrength).c_str());
 				ShowHdrCurveValues();
 			}
 			EnableControls();
@@ -1651,48 +1693,10 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 		}
 
 		if (action == BN_CLICKED) {
-			// bEnables: the box decides whether other controls still serve.
-			const struct { int id; bool* pValue; bool bEnables; } checks[] = {
-				{ IDC_CHECK1,  &m_SetsPP.bUseD3D11,            true  },
-				{ IDC_CHECK2,  &m_SetsPP.bShowStats,           false },
-				{ IDC_CHECK3,  &m_SetsPP.bDeintDouble,         false },
-				{ IDC_CHECK4,  &m_SetsPP.VPFmts.bOther,        true  },
-				{ IDC_CHECK5,  &m_SetsPP.bVPScaling,           true  },
-				{ IDC_CHECK7,  &m_SetsPP.VPFmts.bNV12,         true  },
-				{ IDC_CHECK8,  &m_SetsPP.VPFmts.bP01x,         true  },
-				{ IDC_CHECK9,  &m_SetsPP.VPFmts.bYUY2,         true  },
-				{ IDC_CHECK10, &m_SetsPP.bUseDither,           true  },
-				{ IDC_DITHER_MOVING, &m_SetsPP.bDitherMoving,  false },
-				{ IDC_DEBAND,  &m_SetsPP.bDeband,              true  },
-				{ IDC_HIDE_LOGO, &m_SetsPP.bHideLogo,          true  },
-				{ IDC_CHECK11, &m_SetsPP.bExclusiveFS,         false },
-				{ IDC_CHECK13, &m_SetsPP.bAdjustPresentTime,   false },
-				{ IDC_CHECK14, &m_SetsPP.bConvertToSdr,        true  },
-				{ IDC_CHECK15, &m_SetsPP.bVBlankBeforePresent, false },
-				{ IDC_CHECK16, &m_SetsPP.bReinitByDisplay,     false },
-				{ IDC_CHECK17, &m_SetsPP.bDeintBlend,          false },
-				{ IDC_CHECK18, &m_SetsPP.bHdrPreferDoVi,       false },
-				{ IDC_CHECK19, &m_SetsPP.bVPRTXVideoHDR,       false },
-				{ IDC_CHECK20, &m_SetsPP.bHdrLocalMeasurePeak, true  },
-				{ IDC_SDR_PEAK_CUTS, &m_SetsPP.bSdrPeakSceneCuts, false },
-				{ IDC_DLSSNR_ENABLE, &m_SetsPP.bDlssNR,        true  },
-				{ IDC_CHECK21, &m_SetsPP.bDlssNRAutoMask,      true  },   // Skin detail follows it
-				{ IDC_CHECK23, &m_SetsPP.bDlssNRAfterUpscale,  true  },   // the cleaner's order follows it
-				{ IDC_CHECK25, &m_SetsPP.bDlssSR,              true  },
-				{ IDC_CHECK28, &m_SetsPP.bDlssSRDlaa,          false },
-				{ IDC_DLAA_AFTER, &m_SetsPP.bDlaaAfterScaling, true  },
-				{ IDC_DLAA_AFTER_NR, &m_SetsPP.bDlaaAfterNR,   false },
-				{ IDC_HDRCURVE_ENABLE, &m_SetsPP.bHdrCurve,    true  },
-				{ IDC_CHECK29, &m_SetsPP.bUpscalingSmall,      true  },
-				{ IDC_CHECK26, &m_SetsPP.bDlssRenderAhead,     true  },
-				{ IDC_CHECK27, &m_SetsPP.bVPReplaceChroma,     true  },
-				{ IDC_SWAPCHAIN_RENEW, &m_SetsPP.bSwapChainRenew, false },
-				{ IDC_MOTION_EDGE_AEGIS_HALF, &m_SetsPP.bMotionEdgeAegisHalf, false },
-			};
-			for (const auto& c : checks) {
-				if (nID == c.id) {
-					*c.pValue = Checked(c.id);
-					if (c.bEnables) {
+			for (const auto& b : g_boxes) {
+				if (nID == b.id) {
+					b.field(m_SetsPP) = Checked(b.id);
+					if (b.bEnables) {
 						EnableControls();
 					}
 					SetDirty();
@@ -1736,8 +1740,6 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 				defaults.bDlaaAfterScaling = m_SetsPP.bDlaaAfterScaling;
 				defaults.iDlaaPlace = m_SetsPP.iDlaaPlace;   // where it runs is not tuning either
 				wcscpy_s(defaults.szDlssSRDllPath, m_SetsPP.szDlssSRDllPath);
-				// Nor is the working size: it is what the card can carry.
-				defaults.iDlssNRWorkingScale = m_SetsPP.iDlssNRWorkingScale;
 				CopyDlssSettings(m_SetsPP, defaults);
 				SetControls();
 				EnableControls();
@@ -1824,30 +1826,6 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 		}
 
 		if (action == CBN_SELCHANGE) {
-			// Lists whose selected position is the value that gets saved. Their order
-			// must never change: it is what the registry holds.
-			const struct { int id; int* pValue; bool bEnables; } byPosition[] = {
-				{ IDC_COMBO4,  &m_SetsPP.iSwapEffect,        false },
-				{ IDC_COMBO6,  &m_SetsPP.iResizeStats,       false },
-				{ IDC_COMBO7,  &m_SetsPP.iHdrToggleDisplay,  false },
-				{ IDC_COMBO8,  &m_SetsPP.iVPSuperRes,        true  },   // the artifact removal steps aside for it
-				{ IDC_COMBO9,  &m_SetsPP.iVPDeinterlacing,   true  },   // doubling the frame rate follows it
-				{ IDC_SHARPEN, &m_SetsPP.iSharpen,           true  },
-			};
-			for (const auto& c : byPosition) {
-				if (nID == c.id) {
-					const int value = (int)Send(c.id, CB_GETCURSEL);
-					if (value != *c.pValue) {
-						*c.pValue = value;
-						SetDirty();
-						if (c.bEnables) {
-							EnableControls();
-						}
-					}
-					return (INT_PTR)1;
-				}
-			}
-
 			// The HDR curve's tune key: one key, one job, as a preset's. The DLSS toggle takes
 			// its key whatever is held with it, so the bare key is all it needs to clash.
 			if (nID == IDC_HDRCURVE_TUNE_KEY || nID == IDC_HDRCURVE_TUNE_MOD) {
@@ -1879,36 +1857,13 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 				}
 			}
 
-			// Lists that carry their value as item data, so they can be ordered freely.
-			const struct { int id; int* pValue; bool bEnables; } byData[] = {
-				{ IDC_COMBO2,  &m_SetsPP.iUpscaling,       false },
-				{ IDC_COMBO3,  &m_SetsPP.iDownscaling,     false },
-				{ IDC_COMBO16, &m_SetsPP.iUpscalingSmall,  false },
-				{ IDC_COMBO5,  &m_SetsPP.iChromaScaling,   false },
-				{ IDC_COMBO11, &m_SetsPP.iDlssNRStyle,     false },
-				{ IDC_COMBO12, &m_SetsPP.iDlssNRPreset,    false },
-				{ IDC_COMBO13, &m_SetsPP.iDlssNRToggleKey, false },
-				{ IDC_COMBO15, &m_SetsPP.iDlssSRPreset,    false },
-				{ IDC_DLAA_PLACE,  &m_SetsPP.iDlaaPlace,              true  },   // the order after DLSS 5 NR follows it
-				{ IDC_DLAA_PRESET, &m_SetsPP.iDlaaPreset,             false },
-				{ IDC_COMBO_DVTM,  &m_SetsPP.iHdrDoviToneMappingType, false },
-				{ IDC_COMBO_SDRTM, &m_SetsPP.iSdrToneMappingType,     true  },
-				{ IDC_DEBLOCK,     &m_SetsPP.iDeblock,                true  },
-				{ IDC_FRAMEGEN,     &m_SetsPP.iFrameGen,              true  },   // the hiccup boxes follow it
-				{ IDC_FRAMEGEN_TARGET, &m_SetsPP.iFrameGenTarget,     true  },   // the note beside it
-				{ IDC_FRAMEGEN_VFG, &m_SetsPP.iFrameGenVfgQuality,    false },
-				{ IDC_MOTION_DLSS,  &m_SetsPP.iMotionSR,              false },
-				{ IDC_MOTION_NR,    &m_SetsPP.iMotionNR,              false },
-				{ IDC_MOTION_DLAA,  &m_SetsPP.iMotionDlaa,            false },
-				{ IDC_MOTION_MADE,  &m_SetsPP.iMotionMade,            true  },   // Edge Aegis follows it
-			};
-			for (const auto& c : byData) {
-				if (nID == c.id) {
-					const int value = (int)Combo_CurData(Item(c.id));
-					if (value != *c.pValue) {
-						*c.pValue = value;
+			for (const auto& l : g_lists) {
+				if (nID == l.id) {
+					const int value = l.bPosition ? (int)Send(l.id, CB_GETCURSEL) : (int)Combo_CurData(Item(l.id));
+					if (value != l.field(m_SetsPP)) {
+						l.field(m_SetsPP) = value;
 						SetDirty();
-						if (c.bEnables) {
+						if (l.bEnables) {
 							EnableControls();
 						}
 						if (nID == IDC_FRAMEGEN) {
@@ -1969,133 +1924,32 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 	else if (uMsg == WM_HSCROLL) {
 		const HWND hCtrl = (HWND)lParam;
 
-		if (hCtrl == Item(IDC_SHARPEN_LEVEL)) {
-			const int value = (int)Send(IDC_SHARPEN_LEVEL, TBM_GETPOS);
-			if (value != m_SetsPP.iSharpenLevel) {
-				m_SetsPP.iSharpenLevel = value;
-				SetText(IDC_SHARPEN_LEVEL_TEXT, std::to_wstring(value).c_str());
-				SetDirty();
+		for (const auto& s : g_sliders) {
+			if (hCtrl != Item(s.id)) {
+				continue;
 			}
-			return (INT_PTR)1;
-		}
-		const struct { int slider, text; int* pValue; } cleanLevels[] = {
-			{ IDC_DEBLOCK_LEVEL, IDC_DEBLOCK_LEVEL_TEXT, &m_SetsPP.iDeblockLevel },
-			{ IDC_DEBAND_LEVEL,  IDC_DEBAND_LEVEL_TEXT,  &m_SetsPP.iDebandLevel  },
-		};
-		if (hCtrl == Item(IDC_LOGO_MARGIN)) {
-			const int value = (int)Send(IDC_LOGO_MARGIN, TBM_GETPOS);
-			if (value != m_SetsPP.iLogoMargin) {
-				m_SetsPP.iLogoMargin = value;
-				SetText(IDC_LOGO_MARGIN_TEXT, std::format(L"{} px", value).c_str());
-				SetDirty();
-			}
-			return (INT_PTR)1;
-		}
-		for (const auto& c : cleanLevels) {
-			if (hCtrl == Item(c.slider)) {
-				const int value = (int)Send(c.slider, TBM_GETPOS);
-				if (value != *c.pValue) {
-					*c.pValue = value;
-					SetText(c.text, std::to_wstring(value).c_str());
-					SetDirty();
+			const int value = SliderValue(s, (int)Send(s.id, TBM_GETPOS));
+			if (value != s.field(m_SetsPP)) {
+				s.field(m_SetsPP) = value;
+				if (s.idText) {
+					SetText(s.idText, s.say(value).c_str());
 				}
-				return (INT_PTR)1;
-			}
-		}
-		if (hCtrl == Item(IDC_SLIDER1)) {
-			const int value = (int)Send(IDC_SLIDER1, TBM_GETPOS);
-			if (value != m_SetsPP.iHdrOsdBrightness) {
-				m_SetsPP.iHdrOsdBrightness = value;
+				if (s.bEnables) {
+					EnableControls();
+				}
 				SetDirty();
-			}
-			return (INT_PTR)1;
-		}
-		if (hCtrl == Item(IDC_SLIDER2)) {
-			const int value = (int)Send(IDC_SLIDER2, TBM_GETPOS) * SDR_NITS_STEP;
-			if (value != m_SetsPP.iSDRDisplayNits) {
-				m_SetsPP.iSDRDisplayNits = value;
-				SetText(IDC_EDIT1, std::to_wstring(value).c_str());
-				SetDirty();
-				// This one applies as it is dragged, so the picture follows the slider.
-				Settings_t sets;
-				m_pVideoRenderer->GetSettings(sets);
-				sets.iSDRDisplayNits = m_SetsPP.iSDRDisplayNits;
-				m_pVideoRenderer->SetSettings(sets);
-			}
-			return (INT_PTR)1;
-		}
-		if (hCtrl == Item(IDC_HDRCURVE_STRENGTH)) {
-			const int value = (int)Send(IDC_HDRCURVE_STRENGTH, TBM_GETPOS);
-			if (value != m_SetsPP.iHdrCurveStrength) {
-				m_SetsPP.iHdrCurveStrength = value;
-				SetText(IDC_HDRCURVE_STRENGTH_TEXT, std::format(L"{} %", value).c_str());
-				SetDirty();
-				// Applied as it is dragged, so that it is judged on the picture: the strength
-				// alone, on the curve the renderer has.
-				Settings_t sets;
-				m_pVideoRenderer->GetSettings(sets);
-				sets.iHdrCurveStrength = m_SetsPP.iHdrCurveStrength;
-				m_pVideoRenderer->SetSettings(sets);
-				m_curveSeen.iHdrCurveStrength = sets.iHdrCurveStrength; // the page's change, not a tune's
-			}
-			return (INT_PTR)1;
-		}
-		if (hCtrl == Item(IDC_SLIDER8)) {
-			const int value = (int)Send(IDC_SLIDER8, TBM_GETPOS) * VIDEO_DELAY_STEP;
-			if (value != m_SetsPP.iVideoDelay) {
-				m_SetsPP.iVideoDelay = value;
-				SetText(IDC_EDIT10, DelayText(value).c_str());
-				SetDirty();
-				// This one applies as it is dragged too: it is set by ear, with the film
-				// playing, and a round of Apply for every try would be nobody's patience.
-				Settings_t sets;
-				m_pVideoRenderer->GetSettings(sets);
-				sets.iVideoDelay = m_SetsPP.iVideoDelay;
-				m_pVideoRenderer->SetSettings(sets);
-			}
-			return (INT_PTR)1;
-		}
-
-		// The DLSS sliders are not applied on drag: a settings round-trip per pixel
-		// of travel would recreate state on every mouse move.
-		if (hCtrl == Item(IDC_SLIDER10)) {
-			const int value = FlowDividerAt((int)Send(IDC_SLIDER10, TBM_GETPOS));
-			if (value != m_SetsPP.iDlssNRFlowDivider) {
-				m_SetsPP.iDlssNRFlowDivider = value;
-				SetText(IDC_EDIT12, FlowDividerText(value).c_str());
-				SetDirty();
-			}
-			return (INT_PTR)1;
-		}
-		if (hCtrl == Item(IDC_SLIDER9)) {
-			const int value = (int)Send(IDC_SLIDER9, TBM_GETPOS) * DLSSNR_SCALE_STEP;
-			if (value != m_SetsPP.iDlssNRWorkingScale) {
-				m_SetsPP.iDlssNRWorkingScale = value;
-				SetText(IDC_EDIT11, ScaleText(value).c_str());
-				SetDirty();
-			}
-			return (INT_PTR)1;
-		}
-		const struct { int idSlider; int idEdit; int* pValue; bool bStrength; } sliders[] = {
-			{ IDC_SLIDER3, IDC_EDIT3, &m_SetsPP.iDlssNRIntensity,      true  },
-			{ IDC_SLIDER4, IDC_EDIT4, &m_SetsPP.iDlssNRLocalTone,      true  },
-			{ IDC_SLIDER5, IDC_EDIT5, &m_SetsPP.iDlssNRLocalStructure, true  },
-			{ IDC_SLIDER6, IDC_EDIT6, &m_SetsPP.iDlssNRSkinStructure,  true  },
-			{ IDC_SLIDER7, IDC_EDIT8, &m_SetsPP.iDlssNRStabilizer,     false },
-		};
-		for (const auto& s : sliders) {
-			if (hCtrl == Item(s.idSlider)) {
-				const int value = (int)Send(s.idSlider, TBM_GETPOS);
-				if (value != *s.pValue) {
-					*s.pValue = value;
-					SetText(s.idEdit, (s.bStrength ? StrengthText(value) : StabilizerText(value)).c_str());
-					if (!s.bStrength) {
-						EnableControls(); // the vectors box needs a running stabilizer
+				if (s.bLive) {
+					// That field alone, on what the renderer has: the rest of the page waits for Apply.
+					Settings_t sets;
+					m_pVideoRenderer->GetSettings(sets);
+					s.field(sets) = value;
+					m_pVideoRenderer->SetSettings(sets);
+					if (s.id == IDC_HDRCURVE_STRENGTH) {
+						m_curveSeen.iHdrCurveStrength = value; // the page's change, not a tune's
 					}
-					SetDirty();
 				}
-				return (INT_PTR)1;
 			}
+			return (INT_PTR)1;
 		}
 	}
 
@@ -2105,7 +1959,7 @@ INT_PTR CVRSettingsPPage::OnSectionMessage(HWND hDlg, UINT uMsg, WPARAM wParam, 
 // ---------------------------------------------------------------- presets
 //
 // A preset is a whole Settings_t kept by the renderer under a key of its own. The
-// page only shows the eight rows and passes the buttons on: Save hands over what
+// page only shows the ten rows and passes the buttons on: Save hands over what
 // the page is showing, Load takes it back into the page and leaves Apply to the user,
 // so that nothing changes on screen before they have seen what they loaded.
 
@@ -2189,10 +2043,10 @@ void CVRSettingsPPage::ShowFrameGenStatus()
 	}
 	const bool bFound = !CVfgGenerator::FindRuntime().empty();
 	SetText(IDC_FRAMEGEN_STATUS, bFound ? L"NVIDIA VFG: its runtime is installed."
-		: L"NVIDIA VFG: its runtime is not installed (a folder nvidia-vfx beside the filter): Auto makes the pictures with EchoFG.");
+		: L"NVIDIA VFG: its runtime is not installed (a folder nvidia-vfx beside the filter): Auto makes the pictures with OccFGv2.");
 #else
 	SetText(IDC_FRAMEGEN_STATUS, m_SetsPP.iFrameGen == FRAMEGEN_Rife ? L"RIFE: in the 64-bit filter only. The pictures are EchoFG's."
-		: L"NVIDIA VFG: in the 64-bit filter only. Auto makes the pictures with EchoFG.");
+		: L"NVIDIA VFG: in the 64-bit filter only. Auto makes the pictures with OccFGv2.");
 #endif
 }
 
@@ -2212,16 +2066,35 @@ void CVRSettingsPPage::ShowFrameGenTarget()
 	SetText(IDC_FRAMEGEN_TARGET_NOTE, text.c_str());
 }
 
-void CVRSettingsPPage::ShowLogoStatus()
+std::wstring CVRSettingsPPage::FilterText(const char* field) const
 {
-	std::wstring status;
+	std::wstring text;
 	if (CComQIPtr<IExFilterConfig> pIExFilterConfig = m_pVideoRenderer.p) {
 		LPWSTR pstr = nullptr;
-		if (S_OK == pIExFilterConfig->Flt_GetString("logoStatus", &pstr, nullptr) && pstr) {
-			status = pstr;
+		if (S_OK == pIExFilterConfig->Flt_GetString(field, &pstr, nullptr) && pstr) {
+			text = pstr;
 			CoTaskMemFree(pstr);
 		}
 	}
+	return text;
+}
+
+// Whether each DLSS session actually came up, and why not if it did not.
+void CVRSettingsPPage::ShowDlssStatuses()
+{
+	const struct { const char* field; int id; } statuses[] = {
+		{ "dlssStatus",   IDC_STATIC28 },
+		{ "dlssSRStatus", IDC_STATIC38 },
+	};
+	for (const auto& s : statuses) {
+		const std::wstring status = FilterText(s.field);
+		SetText(s.id, status.empty() ? L"" : (L"Status: " + status).c_str());
+	}
+}
+
+void CVRSettingsPPage::ShowLogoStatus()
+{
+	const std::wstring status = FilterText("logoStatus");
 	SetText(IDC_LOGO_STATUS, status.empty() ? L"" : (L"Logo: " + status).c_str());
 
 	// The list changes only with what the logo's hiding is doing: read again when the
@@ -2240,14 +2113,9 @@ bool CVRSettingsPPage::ShowLogoList()
 	if (!Item(IDC_LOGO_LIST) || Send(IDC_LOGO_LIST, CB_GETDROPPEDSTATE)) {
 		return false;   // not under the mouse of someone choosing
 	}
-	std::wstring list;
+	const std::wstring list = FilterText("logoList");
 	int choice = 0;
 	if (CComQIPtr<IExFilterConfig> pIExFilterConfig = m_pVideoRenderer.p) {
-		LPWSTR pstr = nullptr;
-		if (S_OK == pIExFilterConfig->Flt_GetString("logoList", &pstr, nullptr) && pstr) {
-			list = pstr;
-			CoTaskMemFree(pstr);
-		}
 		if (FAILED(pIExFilterConfig->Flt_GetInt("logoChoice", &choice))) {
 			choice = 0;
 		}
@@ -2513,22 +2381,7 @@ HRESULT CVRSettingsPPage::OnApplyChanges()
 	ShowHdrCurveValues(); // a value typed out of its range shows the one kept
 	EnableControls(); // what was just applied decides part of the greying
 
-	// And whether the DLSS sessions came up with it.
-	if (CComQIPtr<IExFilterConfig> pIExFilterConfig = m_pVideoRenderer.p) {
-		const struct { const char* field; int id; } statuses[] = {
-			{ "dlssStatus",   IDC_STATIC28 },
-			{ "dlssSRStatus", IDC_STATIC38 },
-		};
-		for (const auto& s : statuses) {
-			LPWSTR pstr = nullptr;
-			std::wstring status;
-			if (S_OK == pIExFilterConfig->Flt_GetString(s.field, &pstr, nullptr) && pstr) {
-				status = pstr;
-				CoTaskMemFree(pstr);
-			}
-			SetText(s.id, status.empty() ? L"" : (L"Status: " + status).c_str());
-		}
-	}
+	ShowDlssStatuses(); // and whether the DLSS sessions came up with it
 
 	return S_OK;
 }

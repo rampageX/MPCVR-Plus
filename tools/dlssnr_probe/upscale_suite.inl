@@ -685,6 +685,13 @@ public:
 		Draw(ctx, ps, src, dst, w, h, w, h, 1.0f, 1.0f, constants);
 	}
 
+	// One pass that does resize, with the resize shaders' own block.
+	void Enlarge(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps, ID3D11ShaderResourceView* src, UINT srcW, UINT srcH,
+	             ID3D11RenderTargetView* dst, UINT dstW, UINT dstH)
+	{
+		Draw(ctx, ps, src, dst, srcW, srcH, dstW, dstH, (float)srcW / dstW, (float)srcH / dstH);
+	}
+
 private:
 	bool Compile(ID3D11Device* dev, const wchar_t* file, const D3D_SHADER_MACRO* defines, CComPtr<ID3D11PixelShader>& ps, std::string& error);
 	bool LoadCso(ID3D11Device* dev, const wchar_t* file, CComPtr<ID3D11PixelShader>& ps);
@@ -781,7 +788,7 @@ bool CUpscalePasses::Init(ID3D11Device* dev, std::string& error)
 	}
 
 	CComPtr<ID3D11PixelShader> jinc;
-	if (LoadCso(dev, L"..\\..\\_bin\\shaders\\ps_resize_onepass_jinc2.cso", jinc)) {
+	if (LoadCso(dev, L"..\\..\\_bin\\shaders\\ps_resizer_jinc2.cso", jinc)) {
 		m_methods.push_back({ "Jinc2m", (int)m_ps.size(), true });
 		m_ps.push_back(jinc);
 	}

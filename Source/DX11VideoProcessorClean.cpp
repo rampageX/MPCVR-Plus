@@ -49,9 +49,12 @@
 #include "Clean/CleanParams.h"
 
 // The page's rule, asked the same way: RTX Video Super Resolution, chosen and able to
-// run, cleans the picture itself, and the two step aside (Greying.h).
-bool CDX11VideoProcessor::CleaningAllowed() const
+// run, cleans the picture itself, and the two step aside (Greying.h). A film being set up gives
+// its own size: the members still hold the last one's.
+bool CDX11VideoProcessor::CleaningAllowed(UINT width, UINT height) const
 {
+	width = width ? width : m_srcWidth;
+	height = height ? height : m_srcHeight;
 	Settings_t s;
 	s.bUseD3D11 = true;
 	s.VPFmts = m_VPFormats;
@@ -61,7 +64,32 @@ bool CDX11VideoProcessor::CleaningAllowed() const
 	s.bDlssSR = m_bDlssSR;
 	const bool bWin8 = IsWindows8OrGreater() != FALSE, bWin10 = IsWindows10OrGreater() != FALSE;
 	return GreyingFor(s, bWin8, bWin10, m_Dovi.bValid).bCleaning
-		&& !SuperResCleans(s, bWin8, bWin10, m_Dovi.bValid, m_srcWidth, m_srcHeight);
+		&& !SuperResCleans(s, bWin8, bWin10, m_Dovi.bValid, width, height);
+}
+
+// An 8-bit film cleaned by the shaders, or handed to the processor with its chroma rebuilt, was
+// rounded to eight bits again as it left the planes, and nothing dithered it: the steps the
+// debanding had just smoothed out came back, a level high. Worked on in ten bits instead, and
+// dithered once, on the way to the screen. Not for a processor that keeps its own chroma, whose
+// planes are dithered as they are written back; nor where RTX Video HDR is asked for, which has
+// only been seen at work on eight.
+bool CDX11VideoProcessor::CleanDeepWanted(const FmtConvParams_t& params, const bool bShaders, const UINT width, const UINT height) const
+{
+	return params.CDepth == 8 && m_iTexFormat == TEXFMT_AUTOINT
+		&& (m_iDeblock != DEBLOCK_Off || m_bDeband)
+		&& (bShaders || (m_bChromaReplacedVP && !m_bVPRTXVideoHDR))
+		&& CleanFormatOk(params) && !InterlacedForReal()
+		&& CleaningAllowed(width, height);
+}
+
+// Asked again where the processor, or its 4:4:4 pass, was meant to take the picture and does not.
+void CDX11VideoProcessor::UpdateCleanDeep(const FmtConvParams_t& params, const bool bShaders, const UINT width, const UINT height)
+{
+	const bool bDeep = CleanDeepWanted(params, bShaders, width, height);
+	if (bDeep != m_bCleanDeep) {
+		m_bCleanDeep = bDeep;
+		UpdateTexParams(params.CDepth);
+	}
 }
 
 // Video in planes: luma in one, chroma in one (Cb and Cr together) or two. Packed
@@ -98,7 +126,7 @@ bool CDX11VideoProcessor::CleanVPWanted(const FmtConvParams_t& params) const
 	const bool bFilters = (m_iDeblock != DEBLOCK_Off || m_bDeband) && CleaningAllowed();
 	const bool bLogo = m_bHideLogo && LogoFormatOk(params);
 	return !m_bCleanFailed && (bFilters || bLogo) && CleanFormatOk(params)
-		&& !(m_bInterlaced && m_bInterlacedSeen) && CleanPlaneTargetsOk(params.VP11Format);
+		&& !InterlacedForReal() && CleanPlaneTargetsOk(params.VP11Format);
 }
 
 // The film playing, for the library's word on where a logo was found: as the filter read it
@@ -134,6 +162,9 @@ HRESULT CDX11VideoProcessor::UpdateCleanShaders()
 	} else if (m_iDeblock == DEBLOCK_PP7) {
 		hr = create(m_pCSDeblock[0][0], IDF_CS_11_DEBLOCK1);
 		if (SUCCEEDED(hr)) hr = create(m_pCSDeblock[0][1], IDF_CS_11_DEBLOCK2);
+	} else if (DeblocksOnGrid()) {
+		hr = m_GridDeblock.Create(m_pDevice);
+		if (SUCCEEDED(hr) && m_iDeblock == DEBLOCK_Net) hr = m_NetDeblock.Create(m_pDevice);
 	}
 	if (SUCCEEDED(hr) && m_bDeband) {
 		hr = create(m_pCSDeband[0], IDF_CS_11_DEBAND1);
@@ -161,6 +192,12 @@ void CDX11VideoProcessor::ReleaseClean(const bool bShaders)
 	}
 	m_CleanTargets.clear();
 	m_iCleanResult = 0;
+	// The network's pictures, which are large, go with the planes. The grid's place stays known: a
+	// level changed on the same film finds it again at once, on a paused picture too (ReleaseVP
+	// forgets it).
+	if (m_iDeblock != DEBLOCK_Net) {
+		m_NetDeblock.Release();
+	}
 	m_Logo.Release(bShaders);
 	if (bShaders) {
 		for (int c = 0; c < 2; c++) {
@@ -168,6 +205,8 @@ void CDX11VideoProcessor::ReleaseClean(const bool bShaders)
 			m_pCSDeblock[1][c].Release();
 			m_pCSDeband[c].Release();
 		}
+		m_GridDeblock.Release();
+		m_NetDeblock.Release();
 		m_pCleanConstants.Release();
 	}
 }
@@ -180,7 +219,7 @@ void CDX11VideoProcessor::UpdateClean()
 	if (!m_D3D11VP.IsReady()) {
 		m_bCleanVP = false;   // the shaders took the picture after all
 	}
-	const bool bPlanes = CleanFormatOk(m_srcParams) && !(m_bInterlaced && m_bInterlacedSeen);
+	const bool bPlanes = CleanFormatOk(m_srcParams) && !InterlacedForReal();
 	const bool bFilters = (m_iDeblock != DEBLOCK_Off || m_bDeband) && CleaningAllowed() && bPlanes;
 	const bool bLogo = m_bHideLogo && bPlanes && LogoFormatOk(m_srcParams);
 	m_bCleanActive = (bFilters || bLogo)
@@ -188,6 +227,10 @@ void CDX11VideoProcessor::UpdateClean()
 		&& SUCCEEDED(UpdateCleanShaders())
 		&& (!bLogo || SUCCEEDED(m_Logo.InitShaders(m_pDevice)));
 	m_bCleanFilters = m_bCleanActive && bFilters;
+	m_bCleanByNet = m_bCleanFilters && m_iDeblock == DEBLOCK_Net && NetTakesFilm();
+	if (!m_bCleanByNet) {
+		m_NetDeblock.Release();   // chosen, and nothing for it to do on this film: its pictures are large
+	}
 	m_bLogoActive = m_bCleanActive && bLogo;
 	m_Logo.SetMargin(m_iLogoMargin);
 	if (m_bLogoActive) {
@@ -202,23 +245,33 @@ void CDX11VideoProcessor::UpdateClean()
 	UpdateCleanStatus();
 }
 
+bool CDX11VideoProcessor::NetTakesFilm() const
+{
+	Clean::PlaneViews planes[3];
+	const int count = CleanPlaneCount();
+	for (int i = 0; i < count; i++) {
+		CleanPlaneInfo(i, planes[i].width, planes[i].height, planes[i].channels);
+	}
+	return CNetDeblock::Takes(planes, count);
+}
+
+// Why nothing works on this film's planes, for the statistics.
+const wchar_t* CDX11VideoProcessor::PlanesWhyNot() const
+{
+	return m_srcParams.CSType != CS_YUV ? L"not on RGB"
+		: !m_srcParams.pDX11Planes || m_srcParams.pDX11Planes->FmtPlane2 == DXGI_FORMAT_UNKNOWN ? L"not in packed formats"
+		: InterlacedForReal() ? L"not on interlaced pictures"
+		: m_bCleanFailed ? L"the processor's planes take no render target here"
+		: L"not applied";
+}
+
 void CDX11VideoProcessor::UpdateCleanStatus()
 {
 	m_strLogoWhyNot.clear();
 	if (m_bHideLogo && !m_bLogoActive) {
-		const wchar_t* why = L"not applied";
-		if (m_srcParams.CSType != CS_YUV) {
-			why = L"not on RGB";
-		} else if (!m_srcParams.pDX11Planes || m_srcParams.pDX11Planes->FmtPlane2 == DXGI_FORMAT_UNKNOWN) {
-			why = L"not in packed formats";
-		} else if (m_srcParams.pDX11Planes->FmtPlane3 != DXGI_FORMAT_UNKNOWN) {
-			why = L"not in three-plane formats";
-		} else if (m_bInterlaced && m_bInterlacedSeen) {
-			why = L"not on interlaced pictures";
-		} else if (m_bCleanFailed) {
-			why = L"the processor's planes take no render target here";
-		}
-		m_strLogoWhyNot = why;
+		// Two planes, which the analysis reads back.
+		m_strLogoWhyNot = m_srcParams.CSType == CS_YUV && m_srcParams.pDX11Planes && m_srcParams.pDX11Planes->FmtPlane3 != DXGI_FORMAT_UNKNOWN
+			? L"not in three-plane formats" : PlanesWhyNot();
 	}
 	if (m_iDeblock == DEBLOCK_Off && !m_bDeband) {
 		m_strCleanStatus.clear();
@@ -226,7 +279,10 @@ void CDX11VideoProcessor::UpdateCleanStatus()
 	}
 	std::wstring what;
 	if (m_iDeblock != DEBLOCK_Off) {
-		what = std::format(L"deblock {} {}", m_iDeblock == DEBLOCK_SPP ? L"SPP" : L"PP7", m_iDeblockLevel);
+		static const wchar_t* const names[DEBLOCK_COUNT] = { L"", L"PP7", L"SPP", L"Grid Deblock", L"Neural Deblock" };
+		const bool bNotNet = m_iDeblock == DEBLOCK_Net && m_bCleanFilters && !m_bCleanByNet;
+		what = std::format(L"{} {}{}", names[bNotNet ? DEBLOCK_Grid : m_iDeblock], m_iDeblockLevel,
+			bNotNet ? L" (Neural Deblock takes 4:2:0 only)" : L"");
 	}
 	if (m_bDeband) {
 		what += std::format(L"{}deband {}", what.empty() ? L"" : L", ", m_iDebandLevel);
@@ -236,19 +292,23 @@ void CDX11VideoProcessor::UpdateCleanStatus()
 		m_strCleanStatus = what + (m_bCleanVP ? L", back into the processor's planes" : L", on the planes");
 		return;
 	}
-	const wchar_t* why = L"not applied";
-	if (!CleaningAllowed()) {
-		why = L"left to RTX Video Super Resolution";
-	} else if (m_srcParams.CSType != CS_YUV) {
-		why = L"not on RGB";
-	} else if (!m_srcParams.pDX11Planes || m_srcParams.pDX11Planes->FmtPlane2 == DXGI_FORMAT_UNKNOWN) {
-		why = L"not in packed formats";
-	} else if (m_bInterlaced && m_bInterlacedSeen) {
-		why = L"not on interlaced pictures";
-	} else if (m_bCleanFailed) {
-		why = L"the processor's planes take no render target here";
+	m_strCleanStatus = what + L": " + (CleaningAllowed() ? PlanesWhyNot() : L"left to RTX Video Super Resolution");
+}
+
+// What the measure of the codec's grid says of the film, for the statistics.
+std::wstring CDX11VideoProcessor::GridText()
+{
+	if (!m_bCleanFilters || !DeblocksOnGrid()) {
+		return {};
 	}
-	m_strCleanStatus = what + L": " + why;
+	m_bGridRead = m_GridDeblock.Read(m_pDeviceContext, m_GridReading) || m_bGridRead;
+	if (!m_bGridRead) {
+		return {};
+	}
+	if (m_GridReading.limit <= 0) {
+		return m_bCleanByNet ? L" (no block grid)" : L" (no block grid: left as it is)";
+	}
+	return std::format(L" (grid x{:.2f}, {:.1f} levels)", m_GridReading.ratio, m_GridReading.limit);
 }
 
 // One plane of the source as the cleaning reads it, and its size.
@@ -343,7 +403,7 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 	const bool bDeblock = m_bCleanFilters && m_iDeblock != DEBLOCK_Off;
 	const bool bDeband = m_bCleanFilters && m_bDeband;
 	CComPtr<ID3D11ComputeShader>* const deblock = m_pCSDeblock[m_iDeblock == DEBLOCK_SPP ? 1 : 0];
-	if (!m_pCleanConstants || (bDeblock && !deblock[0]) || (bDeband && !m_pCSDeband[0])) {
+	if (!m_pCleanConstants || (bDeblock && !(DeblocksOnGrid() ? m_GridDeblock.IsReady() : deblock[0] != nullptr)) || (bDeband && !m_pCSDeband[0])) {
 		return;
 	}
 	if ((bDeblock && FAILED(CleanTargets(m_CleanA))) || (bDeband && FAILED(CleanTargets(m_CleanB)))) {
@@ -385,7 +445,36 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 
 	if (bDeblock) {
 		m_DlssStageTimes.Begin(m_pDeviceContext, CGpuStageTimes::Deblock);
-		for (int i = 0; i < count; i++) {
+		if (DeblocksOnGrid()) {
+			Clean::PlaneViews planes[3];
+			for (int i = 0; i < count; i++) {
+				const CleanPlane& p = m_CleanA[i];
+				planes[i] = { in[i], p.pUav, p.tex.desc.Width, p.tex.desc.Height, p.channels };
+				in[i] = p.tex.pShaderResource;
+			}
+			if (m_srcParams.cformat == CF_YV12) {
+				std::swap(planes[1], planes[2]);   // Cr is stored first, and the network knows which is which
+			}
+			const int level = Clean::LevelIndex(m_iDeblockLevel);
+			const float quantStep = bDeband ? 0.0f : step;
+			m_GridDeblock.Measure(m_pDeviceContext, planes, count, Clean::kDeblockGrid[level], newPicture, m_bShowStats);
+			// The filter alone where the network takes no such picture: chroma other than 4:2:0.
+			bool bByNet = m_bCleanByNet && SUCCEEDED(CleanTargets(m_CleanB));
+			if (bByNet) {
+				Clean::PlaneViews between[3];
+				for (int i = 0; i < count; i++) {
+					between[i] = planes[i];
+					between[i].pSrc = m_CleanB[i].tex.pShaderResource;
+					between[i].pDst = m_CleanB[i].pUav;
+				}
+				bByNet = DeblockByNet(m_pDeviceContext, m_GridDeblock, m_NetDeblock, planes, between, count,
+					Clean::kDeblockNet[level], quantStep);
+			}
+			if (!bByNet) {
+				m_GridDeblock.Filter(m_pDeviceContext, planes, count, quantStep);
+			}
+		}
+		for (int i = 0; i < count && !DeblocksOnGrid(); i++) {
 			const CleanPlane& p = m_CleanA[i];
 			const Clean::Constants c = Clean::DeblockConstants(m_iDeblock, m_iDeblockLevel, p.tex.desc.Width, p.tex.desc.Height,
 				bDeband ? 0.0f : step);
@@ -494,13 +583,15 @@ HRESULT CDX11VideoProcessor::CleanToVPInput(ID3D11Texture2D* pInput)
 // and written where the converter reads it, so that a paused redraw shows the change.
 void CDX11VideoProcessor::CleanAgain()
 {
-	if (!m_bCleanActive || !m_TexSrcVideo.pTexture || m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
+	if (!m_TexSrcVideo.pTexture || m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
 		return;
 	}
-	CleanRun(m_rtCleaned, false);
+	if (m_bCleanActive) {
+		CleanRun(m_rtCleaned, false);
+	}
 	if (m_D3D11VP.IsReady()) {
 		if (m_bChromaReplacedVP) {
-			ConvertTo444Pass(m_D3D11VP.GetInputUav());
+			ConvertTo444Pass(m_D3D11VP.GetInputUav()); // off as well: it is the raw picture again
 		} else if (m_bCleanVP) {
 			// The newest texture of the processor's ring, the one it shows now.
 			CleanToVPInput(m_D3D11VP.HoldFrame().pTexture);
@@ -545,4 +636,22 @@ void CDX11VideoProcessor::ChooseLogo(int i)
 	if (m_bLogoActive) {
 		m_Logo.Choose(i);
 	}
+}
+
+// The artifact removal's settings: its levels are taken at the next picture, and the picture on the
+// screen is cleaned again (Configure). True when something of it changed.
+bool CDX11VideoProcessor::ConfigureClean(const Settings_t& config)
+{
+	if (config.iDeblock != m_iDeblock || config.iDeblockLevel != m_iDeblockLevel
+			|| config.bDeband != m_bDeband || config.iDebandLevel != m_iDebandLevel
+			|| config.bHideLogo != m_bHideLogo || config.iLogoMargin != m_iLogoMargin) {
+		m_iDeblock      = config.iDeblock;
+		m_iDeblockLevel = config.iDeblockLevel;
+		m_bDeband       = config.bDeband;
+		m_iDebandLevel  = config.iDebandLevel;
+		m_bHideLogo     = config.bHideLogo;
+		m_iLogoMargin   = config.iLogoMargin;
+		return true;
+	}
+	return false;
 }

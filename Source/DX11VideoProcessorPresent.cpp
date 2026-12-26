@@ -77,7 +77,7 @@ void CDX11VideoProcessor::ReadPresentSchedule()
 	if (hr == DXGI_ERROR_FRAME_STATISTICS_DISJOINT) {
 		m_PresentSchedule.Reset(); // the counts start again: a mode change, a new output
 	} else if (SUCCEEDED(hr)) {
-		const int astray = m_PresentSchedule.Seen(last, stats, m_dRefreshPeriodMs);
+		const int astray = m_PresentSchedule.Seen(last, stats, m_dRefreshPeriodMs, (long long)GetPreciseTick());
 		if (astray && m_PacingTrace.Enabled()) {
 			m_PacingTrace.Note(std::format(L"DXGI's refresh count {} {} refresh(es) against its own times: gone by the times",
 				astray < 0 ? L"lost" : L"gained", std::abs(astray)));
@@ -143,6 +143,69 @@ void CDX11VideoProcessor::RenewSwapChainIfStuck()
 	UpdateStatsPresent();
 }
 
+// The sync interval of a picture the schedule chose a refresh for: 0. The schedule presents one
+// picture a refresh by itself, so that 1 would add one thing only: a picture whose refresh the
+// system missed keeps its place, and the next one waits for it. At a film's own rate that was two
+// hitches, the picture held and another left out two seconds later, with every picture between
+// them a refresh late; with 0 the next takes the place of the one that missed, and that is all
+// there is to see (measured, holding the GPU up on purpose: MPCVR_GPU_STALL). It tears nowhere:
+// that takes a flag the swap chain is not made with. Not where the swap chain owns the screen, nor
+// for the frame generation's, whose frames wait in turn for theirs. MPCVR_PRESENT_INTERVAL=1 in
+// the environment gives it back.
+UINT CDX11VideoProcessor::PresentInterval(const CPresentSchedule::Plan& plan) const
+{
+	static const bool s_bReplace = [] {
+		wchar_t value[8] = {};
+		return !(GetEnvironmentVariableW(L"MPCVR_PRESENT_INTERVAL", value, (DWORD)std::size(value)) == 1 && value[0] == L'1');
+	}();
+	return (s_bReplace && plan.bValid && !plan.bFrame && !m_bExclusiveScreen) ? 0u : 1u;
+}
+
+// A test's aid, MPCVR_GPU_STALL=<pictures>,<copies>: every so many pictures the GPU is given so
+// many copies of the picture before it, which holds it up as a system that misses a refresh does
+// -- when it is asked to, and not once in twenty minutes.
+void CDX11VideoProcessor::StallForTest()
+{
+	static const std::pair<unsigned, unsigned> s_stall = [] {
+		wchar_t value[32] = {};
+		unsigned every = 0, copies = 0;
+		if (GetEnvironmentVariableW(L"MPCVR_GPU_STALL", value, (DWORD)std::size(value))) {
+			swscanf_s(value, L"%u,%u", &every, &copies);
+		}
+		return std::make_pair(every, copies);
+	}();
+	static unsigned s_pictures = 0;
+	if (!s_stall.first || ++s_pictures % s_stall.first) {
+		return;
+	}
+	static Tex2D_t s_from, s_to;
+	if (SUCCEEDED(s_from.CheckCreate(m_pDevice, DXGI_FORMAT_R16G16B16A16_FLOAT, 3840, 2160, Tex2D_Default))
+			&& SUCCEEDED(s_to.CheckCreate(m_pDevice, DXGI_FORMAT_R16G16B16A16_FLOAT, 3840, 2160, Tex2D_Default))) {
+		for (unsigned i = 0; i < s_stall.second; i++) {
+			m_pDeviceContext->CopyResource(s_to.pTexture, s_from.pTexture);
+		}
+		m_PacingTrace.Note(L"test: the GPU held up");
+	}
+}
+
+// Another, MPCVR_FLIP_HOLD=<pictures>: every so many pictures one that is ready is presented once its
+// refresh has gone by, which the next then takes the place of or finds on the screen a refresh late
+// -- what Windows does to a film at 23.976 Hz after half an hour, one picture in 24.56, and what
+// RenewSwapChainIfStuck is there for. No more once the swap chain has been renewed, as there.
+void CDX11VideoProcessor::HoldFlipForTest(const CPresentSchedule::Plan& plan)
+{
+	static const unsigned s_every = [] {
+		wchar_t value[16] = {};
+		return GetEnvironmentVariableW(L"MPCVR_FLIP_HOLD", value, (DWORD)std::size(value)) ? (unsigned)_wtoi(value) : 0u;
+	}();
+	static unsigned s_pictures = 0;
+	if (!s_every || !plan.bValid || plan.bFrame || m_nSwapChainRenewed || ++s_pictures % s_every) {
+		return;
+	}
+	WaitUntilTick(plan.tickRefresh + (long long)(3.0 * GetPreciseTicksPerSecond() / 1000.0));
+	m_PacingTrace.Note(L"test: a flip held back");
+}
+
 // The wait between a picture being drawn and the moment chosen to present it. The GPU
 // finishes the picture meanwhile, and how long it took from the sample arriving tells
 // how early the next ones have to be asked for.
@@ -159,28 +222,15 @@ void CDX11VideoProcessor::WaitForScheduledPresent(const CPresentSchedule::Plan& 
 	const double maxWaitMs = 250.0;
 
 	uint64_t tickDone = 0;
-	bool bQuery = m_pPictureDoneQuery != nullptr;
-	const auto PollDone = [&]() {
-		if (bQuery && !tickDone) {
-			BOOL bDone = FALSE;
-			const HRESULT hr = m_pDeviceContext->GetData(m_pPictureDoneQuery, &bDone, sizeof(bDone), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-			if (hr == S_OK) {
-				tickDone = GetPreciseTick();
-			} else if (FAILED(hr)) {
-				bQuery = false;
-			}
-		}
-	};
-
 	for (;;) {
-		PollDone();
+		tickDone = m_PictureDone.Done(m_pDeviceContext);
 		const uint64_t tickNow = GetPreciseTick();
 		const double remainingMs = (double)(plan.tickCall - (long long)tickNow) / ticksPerMs;
 		if (remainingMs <= 0 || m_pFilter->m_filterState != State_Running || (double)(tickNow - tickStart) / ticksPerMs >= maxWaitMs) {
 			break;
 		}
-		// Every millisecond while the GPU works, then in steps of at most 10 ms.
-		m_PreciseSleep.Sleep(std::min(remainingMs, tickDone ? 10.0 : 1.0));
+		// Woken as the GPU is done, which is timed, and every 10 ms at most.
+		m_PictureDone.Sleep(m_PreciseSleep, std::min(remainingMs, 10.0));
 	}
 
 	// Not done at its present time. A frame of the frame generation is put in the back buffer
@@ -252,7 +302,7 @@ void CDX11VideoProcessor::NoteDlssForTrace()
 	if (m_bDlssNR) {
 		note += std::format(L" NR {} ({})", m_bDlssNRActive ? L"on" : L"off", GetDlssStatus());
 		if (m_bDlssNRActive && m_DlssCompose.IsCreated()) {
-			note += std::format(L" at {}% {}x{}", m_iDlssNRWorkingScale, m_DlssCompose.WorkWidth(), m_DlssCompose.WorkHeight());
+			note += std::format(L" at {}{}% {}x{}", m_iDlssNRWorkingScale == DLSSNR_SCALE_AUTO ? L"Auto " : L"", NRWorkingScale(), m_DlssCompose.WorkWidth(), m_DlssCompose.WorkHeight());
 		}
 	}
 	if (m_bDlssSR) {
@@ -285,14 +335,7 @@ int CDX11VideoProcessor::GetRenderAhead()
 // thread has moved on.
 void CDX11VideoProcessor::MarkPictureSubmitted()
 {
-	if (!m_pPictureDoneQuery) {
-		const D3D11_QUERY_DESC desc = { D3D11_QUERY_EVENT, 0 };
-		m_pDevice->CreateQuery(&desc, &m_pPictureDoneQuery);
-	}
-	if (m_pPictureDoneQuery) {
-		m_pDeviceContext->End(m_pPictureDoneQuery);
-		m_pDeviceContext->Flush(); // GetData below does not flush
-	}
+	m_PictureDone.Mark(m_pDevice, m_pDeviceContext);
 }
 
 // Render ahead, second half: hold the picture until the moment SyncFrameToStreamTime
@@ -314,21 +357,8 @@ void CDX11VideoProcessor::HoldUntilPresentTime(const REFERENCE_TIME frameStartTi
 	const double maxHoldMs = 102.0;
 
 	uint64_t tickDone = 0;
-	bool bQuery = m_pPictureDoneQuery != nullptr;
-	const auto PollDone = [&]() {
-		if (bQuery && !tickDone) {
-			BOOL bDone = FALSE;
-			const HRESULT hr = m_pDeviceContext->GetData(m_pPictureDoneQuery, &bDone, sizeof(bDone), D3D11_ASYNC_GETDATA_DONOTFLUSH);
-			if (hr == S_OK) {
-				tickDone = GetPreciseTick();
-			} else if (FAILED(hr)) {
-				bQuery = false;
-			}
-		}
-	};
-
 	for (;;) {
-		PollDone();
+		tickDone = m_PictureDone.Done(m_pDeviceContext);
 		if (m_pFilter->m_filterState != State_Running || FAILED(m_pFilter->StreamTime(m_streamTime))) {
 			break;
 		}
@@ -336,10 +366,10 @@ void CDX11VideoProcessor::HoldUntilPresentTime(const REFERENCE_TIME frameStartTi
 		if (rtRemaining <= 0 || (GetPreciseTick() - tickStart) / ticksPerMs >= maxHoldMs) {
 			break;
 		}
-		// Every millisecond while the GPU works, then in steps of at most 10 ms,
-		// reading the clock again after each: the reference clock need not run at
-		// the pace of the performance counter.
-		m_PreciseSleep.Sleep(std::min(rtRemaining / 10000.0, tickDone ? 10.0 : 1.0));
+		// Woken as the GPU is done, and in steps of at most 10 ms, reading the clock
+		// again after each: the reference clock need not run at the pace of the
+		// performance counter.
+		m_PictureDone.Sleep(m_PreciseSleep, std::min(rtRemaining / 10000.0, 10.0));
 	}
 
 	if (!tickDone) {
@@ -355,4 +385,124 @@ void CDX11VideoProcessor::HoldUntilPresentTime(const REFERENCE_TIME frameStartTi
 	}
 
 	m_rtHeld += (REFERENCE_TIME)((GetPreciseTick() - tickStart) * 10000000.0 / GetPreciseTicksPerSecond());
+}
+
+// The trace of this picture, when one is asked for (CPacingTrace), and what the
+// GPU has finished measuring of those before it.
+// True when it is traced.
+bool CDX11VideoProcessor::TraceBegin(CPacingTrace::Picture& traced, const int field, const REFERENCE_TIME frameStartTime, const uint64_t tickDrawn)
+{
+	if (m_PacingTrace.Enabled()) {
+		m_SRCutReadback.Collect(m_pDeviceContext, [this](long long rtStart, const float* state) {
+			m_PacingTrace.SetCut(rtStart, state);
+		});
+		m_DlssStageTimes.Take([this](const CGpuStageTimes::Measured& measured) {
+			m_PacingTrace.SetGpu(measured.tag, measured.vpMs, measured.allMs);
+		});
+		m_HdrTraceReadback.Collect(m_pDeviceContext, [this](long long rtStart, const float* state) {
+			m_PacingTrace.SetHdr(rtStart, state);
+		});
+	}
+	const bool bTrace = m_PacingTrace.Enabled() && field && frameStartTime != INVALID_TIME;
+	if (bTrace) {
+		NoteSwapChainForTrace();
+		NoteDlssForTrace();
+		traced.rtStart = frameStartTime;
+		traced.tickSample = (long long)m_tickSampleStart;
+		traced.tickDrawn = (long long)tickDrawn;
+		traced.renderAhead = GetRenderAhead();
+		traced.flags = (field == 2 ? CPacingTrace::SecondField : 0)
+			| (m_D3D11VP.IsReady() ? CPacingTrace::HardwareVP : 0)
+			| (m_bVPUseRTXVideoHDR ? CPacingTrace::RtxVideoHDR : 0)
+			| (m_currentSwapChainColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 ? CPacingTrace::HdrOutput : 0)
+			| (m_pFilter->m_bIsD3DFullscreen ? CPacingTrace::Exclusive : 0)
+			| m_tracePasses;
+		traced.nrWaitUs   = (int)(m_traceNRTiming.inputWaitMs * 1000.0);
+		traced.nrRecordUs = (int)(m_traceNRTiming.recordMs * 1000.0);
+		traced.nrGpuUs    = (int)(std::max(m_traceNRTiming.gpuMs, 0.0) * 1000.0);
+	}
+	return bTrace;
+}
+
+// The refresh this picture is for, and the moment to call Present to get it
+// (CPresentSchedule). It is what "render ahead" has become: every picture asked for
+// early and presented for a refresh chosen in advance, whatever drew it.
+// nFrames, where the frame generation has pictures to make up to this one; plan is then its last frame's.
+void CDX11VideoProcessor::PlanPicture(CPresentSchedule::Plan& plan, int& nFrames, long long& tickPictureDue, const int field,
+	const REFERENCE_TIME frameDueTime, const uint64_t tickStart)
+{
+	ReadPresentSchedule();
+	CRefTime rtNow;
+	if (SUCCEEDED(m_pFilter->StreamTime(rtNow))) {
+		const long long tickNow = (long long)GetPreciseTick();
+		const long long tickDue = tickNow
+			+ (long long)((double)(frameDueTime - rtNow) * GetPreciseTicksPerSecond() / 10000000.0);
+		const double frameMs = m_pFilter->m_FrameStats.GetAverageFrameDuration() / 10000.0 / (m_bDoubleFrames ? 2 : 1);
+		// What a picture costs before it can be presented: this one's drawing, or the
+		// longest the GPU has lately taken to be done with one, which the render
+		// thread does not wait for.
+		const double drawMs = std::max((double)(tickNow - (long long)tickStart) * 1000.0 / GetPreciseTicksPerSecond(),
+			m_RenderAhead.MaxLatencyMs());
+		// What a made picture would take now, with the margin CadencePresentMade allows it.
+		m_PresentSchedule.SetMadeMs(CadenceSlips() == CADENCE_SLIPS_OnCutOrMade && m_FrameMaker.Ready() ? m_FrameMaker.MadeMs() + 1.0 : 0.0);
+		// The frame generation's frames once the film has settled; Choose's plan until then,
+		// and wherever it has nothing to make, which the screen's rate says.
+		m_PresentSchedule.SetFrameGeneration(FgEvery());
+		m_PresentSchedule.SetFrameQueueMost((int)m_flipBuffers - 3);   // one shown, one drawn into, one waiting anyhow
+		m_PresentSchedule.SetCadenceSlips(CadenceSlips());
+		nFrames = field ? m_PresentSchedule.ChooseFrames(tickNow, tickDue, frameMs, m_fgFrames, kMaxFrames) : 0;
+		tickPictureDue = tickDue;
+		plan = nFrames > 0 ? m_fgFrames[nFrames - 1] : m_PresentSchedule.Choose(tickNow, tickDue, frameMs, drawMs);
+		// One picture waits at a time; two where the second may take the first's place.
+		SetFrameLatency(nFrames > 0 ? 1 + m_PresentSchedule.FrameQueue() : 2 - PresentInterval(plan));
+		CadenceUpdateAhead();
+		// A second field belongs to its sample, and the sample is all that can be left out.
+		if (plan.bSkipNext && !m_bDoubleFrames) {
+			m_bSkipNextSample = true;
+		}
+	}
+}
+
+// The back buffer presented, for the refresh the plan is about if there is one, which the schedule is
+// told of. bDone: the GPU was seen to be done with the picture before this call. tickReturn: when
+// Present gave the hand back.
+HRESULT CDX11VideoProcessor::PresentFor(const CPresentSchedule::Plan& plan, const UINT interval, const bool bDone, uint64_t& tickReturn)
+{
+	m_tickPresentCall = GetPreciseTick();
+	g_bPresent = true;
+	const HRESULT hr = m_pDXGISwapChain1->Present(interval, 0);
+	g_bPresent = false;
+	tickReturn = GetPreciseTick();
+	DLogIf(FAILED(hr), L"CDX11VideoProcessor::PresentFor() : Present() failed with error {}", HR2Str(hr));
+	UINT presentId = 0;
+	if (plan.bValid && SUCCEEDED(hr) && SUCCEEDED(m_pDXGISwapChain1->GetLastPresentCount(&presentId))) {
+		m_PresentSchedule.Presented(presentId, plan, (long long)m_tickPresentCall,
+			(double)(tickReturn - m_tickPresentCall) * 1000.0 / GetPreciseTicksPerSecond(), bDone, interval == 0);
+	} else if (!plan.bValid) {
+		m_PresentSchedule.UnjudgePending(); // paused, or drawn again: for no refresh of its own
+	}
+	return hr;
+}
+
+// The end of a presented picture's line in the trace: when Present was called and gave the hand
+// back, the reference clock then (bClock: not for a picture made for a slip, whose time is another
+// one's), and how the last one shown went on the screen.
+void CDX11VideoProcessor::TracePresented(CPacingTrace::Picture& traced, const uint64_t tickReturn, const bool bClock)
+{
+	traced.tickPresentCall = (long long)m_tickPresentCall;
+	traced.tickPresentReturn = (long long)tickReturn;
+	CRefTime rtClock;
+	if (bClock && SUCCEEDED(m_pFilter->StreamTime(rtClock))) {
+		traced.rtClockAtReturn = rtClock;
+	}
+	ReadShownForTrace(traced.after);
+	if (CComQIPtr<IDXGISwapChainMedia> pMedia = m_pDXGISwapChain1.p) {
+		DXGI_FRAME_STATISTICS_MEDIA media = {};
+		if (SUCCEEDED(pMedia->GetFrameStatisticsMedia(&media))) {
+			traced.flags |= media.CompositionMode == DXGI_FRAME_PRESENTATION_MODE_COMPOSED ? CPacingTrace::Composed
+				: media.CompositionMode == DXGI_FRAME_PRESENTATION_MODE_OVERLAY ? CPacingTrace::Overlay
+				: media.CompositionMode == DXGI_FRAME_PRESENTATION_MODE_NONE ? CPacingTrace::DirectFlip : 0;
+		}
+	}
+	m_PacingTrace.Add(traced);
 }

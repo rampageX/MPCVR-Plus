@@ -169,11 +169,14 @@ constexpr inline auto DLSSNR_FLOW_LAST       = DLSSNR_FLOW_TWO_THIRDS;
 // The size DLSS 5 NR works at, per cent of the picture's each way. The network costs
 // in proportion to the pixels it is given; below 100 it runs on the picture reduced,
 // and the change it made is carried back onto the picture at its own size
-// (CDlssCompose). The step is the slider's.
+// (CDlssCompose). The step is the slider's. Auto: the largest of those a frame of the film
+// leaves the time for, on this card and with this chain, found as the film starts
+// (CNRWorkingSize). A build without it reads 0 as 100.
+constexpr inline auto DLSSNR_SCALE_AUTO = 0;
 constexpr inline auto DLSSNR_SCALE_MIN  = 50;
 constexpr inline auto DLSSNR_SCALE_MAX  = 100;
 constexpr inline auto DLSSNR_SCALE_STEP = 5;
-constexpr inline auto DLSSNR_SCALE_DEF  = 100;
+constexpr inline auto DLSSNR_SCALE_DEF  = DLSSNR_SCALE_AUTO;
 
 // DLSS Super Resolution render preset, stored as the NGX number: 0 lets DLSS
 // choose for the scale, 10 J and 11 K are the first transformer models, 12 L and
@@ -221,12 +224,16 @@ constexpr inline auto SHARPEN_LEVEL_DEF = 3;
 
 // Deblocking and debanding on the decoded planes, five levels each: what each level
 // does is in Source/Clean/CleanParams.h, which the measurement tools read as well.
-// The deblocking has two methods: PP7, light, and SPP over 8 grids, three times the
-// cost and closer to the clean picture. The values are Clean::DeblockMethod's.
+// The deblocking has four methods. Two take whatever lies under a threshold for damage: PP7,
+// light, and SPP over 8 grids, three times the cost and closer to the clean picture. Two look
+// for the codec's own grid first: a filter on that grid, which leaves a picture that shows
+// none as it is, and a small network. The values are Clean::DeblockMethod's.
 enum : int {
     DEBLOCK_Off = 0,
     DEBLOCK_PP7,
     DEBLOCK_SPP,
+    DEBLOCK_Grid,
+    DEBLOCK_Net,
     DEBLOCK_COUNT
 };
 constexpr inline auto CLEAN_LEVEL_MIN = 1;
@@ -248,12 +255,15 @@ enum : int {
 };
 
 // The frame generation (Settings_t::iFrameGen): who makes the pictures shown between two
-// drawn ones. Auto: NVIDIA VFG where its runtime is installed and the GPU takes it, EchoFG
-// elsewhere; NVIDIA VFG alone, none where it cannot run; EchoFG, on any card. Appended only.
+// drawn ones. Auto: NVIDIA VFG where its runtime is installed and the GPU takes it, OccFGv2
+// elsewhere; NVIDIA VFG, none where it cannot run; EchoFG, on any card. Too slow for the GPU, VFG
+// gives way to OccFGv2, and OccFGv2 to EchoFG. Appended only.
 // 4 was OccFG's, in the list of builds that never went out and judged poor by eye: it is read
 // as EchoFG (ReadSettings) and stays on the bench (tools/dlssnr_probe/FG_BENCH.md).
 // RIFE: the RIFE network (CRifeGenerator), its runtime a folder of its own beside the filter,
-// EchoFG's picture in place of each it has not made in time.
+// EchoFG's picture in place of each it has not made in time. OccFGv2: EchoFG's synthesis with
+// passes of our own round it, which leave less of a trail behind what moves (CEchoSynth11's
+// SetJudged), on any card; EchoFG where the GPU has no time for them.
 enum : int {
     FRAMEGEN_Off = 0,
     FRAMEGEN_Auto,
@@ -261,6 +271,7 @@ enum : int {
     FRAMEGEN_EchoFG,
     FRAMEGEN_OccFGRetired,
     FRAMEGEN_Rife,
+    FRAMEGEN_OccFGv2,
     FRAMEGEN_COUNT
 };
 // The pictures a second asked for (Settings_t::iFrameGenTarget): the screen is put in that rate
@@ -571,7 +582,7 @@ struct Settings_t {
 		iSharpenLevel                   = SHARPEN_LEVEL_DEF;
 		iChromaScaling                  = CHROMA_EwaLanczosSharp;
 		iUpscaling                      = UPSCALE_Jinc2;
-		iDownscaling                    = DOWNSCALE_Hamming;
+		iDownscaling                    = DOWNSCALE_Spline36;
 		bInterpolateAt50pct             = true;
 		bUseDither                      = true;
 		bDeintBlend                     = false;
@@ -584,14 +595,14 @@ struct Settings_t {
 		if (IsWindows10OrGreater()) {
 			bHdrPassthrough             = true;
 			bHdrLocalToneMapping        = false;
-			iHdrLocalToneMappingType    = 1;
+			iHdrLocalToneMappingType    = 7;   // Spline
 			bHdrLocalMeasurePeak        = false;
 			iHdrDoviToneMappingType     = 6;
 			iHdrDisplayMaxNits          = 1000;
 		} else {
 			bHdrPassthrough             = false;
 			bHdrLocalToneMapping        = false;
-			iHdrLocalToneMappingType    = 1;
+			iHdrLocalToneMappingType    = 7;   // Spline
 			bHdrLocalMeasurePeak        = false;
 			iHdrDoviToneMappingType     = 6;
 			iHdrDisplayMaxNits          = 1000;
@@ -669,9 +680,9 @@ struct Settings_t {
 	}
 };
 
-// Every field of the DLSS 5 page, DLSS Super Resolution included, for the
-// property pages that must not overwrite each other: the main page takes these
-// from the renderer before applying.
+// Every field of what was the DLSS 5 page, DLSS Super Resolution included, for the
+// settings page's two Default buttons: the page's puts back everything but these, the
+// DLSS 5 NR tab's these alone.
 inline void CopyDlssSettings(Settings_t& dst, const Settings_t& src)
 {
 	dst.bDlssNR               = src.bDlssNR;

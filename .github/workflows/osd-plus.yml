@@ -2,7 +2,7 @@ name: OSD Plus build
 
 on:
   push:
-    branches: [osd-plus]
+    branches: [osd-plus, test/upstream-3.6]
     paths-ignore:
       - OSD-RELEASE.json
       - OSD-RELEASE.md

@@ -18,13 +18,16 @@
 //                    the motion from the picture before's pyramid alone (CEchoFlow::Prime) is
 //                    the motion from its vectors, to the byte; how near it comes to the
 //                    picture truly between them, beside the plain blend; and what the detector,
-//                    the motion and the synthesis cost the GPU at 1080p and 4K
+//                    the motion and the synthesis cost the GPU at 1080p and 4K. And the
+//                    detector's answer is there the one time the renderer reads it, as soon as
+//                    CGpuDone says the picture is done
 
 #include <map>
 #include <set>
 #include <wincodec.h>
 #include "DLSS/DlssTiming.h"
 #include "Cadence/SceneCut.h"
+#include "GpuDone.h"
 #include "FrameGen/echo/EchoFlow.h"
 #include "FrameGen/echo/EchoSynth11.h"
 #include "FrameGen/FrameMaker.h"
@@ -50,6 +53,8 @@ HRESULT CompileCached(const char* source, size_t length, const char* name, const
 } // namespace nr
 #endif
 
+#include <deque>
+
 namespace temporal {
 
 namespace {
@@ -60,6 +65,7 @@ struct CadenceResult {
 	unsigned pictures = 0, slipsOnCut = 0, slipsForced = 0, made = 0, repeated = 0, dropped = 0;
 	double worstEarlyMs = 0, worstLateMs = 0;   // shown before / after its own time
 	unsigned gaps[8] = {};                      // refreshes between two drawn pictures
+	unsigned late = 0, stuck = 0;               // what the schedule counts late, and how often it says the flips are held back
 	// Of the pictures of the run's second half, how many the schedule said were in a cadence
 	// the renderer copies pictures out and looks for cuts for (SlipsPlaced).
 	unsigned later = 0, watched = 0;
@@ -71,11 +77,13 @@ struct CadenceResult {
 // that many refreshes more (or fewer) than there were, its times staying right, as Windows
 // was seen to do. late: the refreshes whose time DXGI gives that many ms late, its count
 // right, as a window composed by the desktop had it. shiftAt, shiftMs: from that refresh on,
-// the screen's refreshes themselves that much later.
+// the screen's refreshes themselves that much later. missed: the refreshes the system lets go by
+// without the picture meant for them, which the next one replaces (a sync interval of 0).
 CadenceResult RunSchedule(double frameMs, double periodMs, int mode, const std::set<int>& cuts, int pictures, double clockPpm = 0,
 	double madeMs = 0, const std::map<long long, int>& astray = {}, const std::map<long long, double>& late = {},
-	long long shiftAt = -1, double shiftMs = 0)
+	long long shiftAt = -1, double shiftMs = 0, const std::set<long long>& missed = {})
 {
+	const bool bReplace = !missed.empty();
 	CPresentSchedule s;
 	s.SetCadenceSlips(mode);
 	s.SetMadeMs(madeMs);
@@ -157,10 +165,15 @@ CadenceResult RunSchedule(double frameMs, double periodMs, int mode, const std::
 			}
 		}
 		now = std::max(now, plan.tickCall);
-		s.Presented(++id, plan, now, 0.07, true);
+		s.Presented(++id, plan, now, 0.07, true, bReplace);
 		const long long on = (long long)std::ceil(refreshIndex(now));
+		if (missed.count(on)) {
+			seeUntil(now);
+			continue;   // never on the screen: the one before stays, and the next comes at its own time
+		}
 		shown.push_back({ id, on });
 		seeUntil(now);
+		res.stuck += s.FlipsStuck() ? 1 : 0;
 		res.pictures++;
 		const double offMs = (double)(refreshTime(on) - due) / tpm;
 		if (k > 40) {
@@ -178,6 +191,7 @@ CadenceResult RunSchedule(double frameMs, double periodMs, int mode, const std::
 	res.made = s.MadeShown();
 	res.repeated = s.RepeatedCount();
 	res.dropped = s.DroppedCount();
+	res.late = s.LateCount();
 	return res;
 }
 
@@ -610,6 +624,138 @@ double PsnrBgra(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, in
 
 } // namespace
 
+// DLSS 5 NR's working size at Auto (CNRWorkingSize), played against the times the manual gives for an
+// RTX 4060 (README-DLSS5.md, A working size below the picture's): the network's by size and the rest of
+// the chain's. No card and no DLL: the rule alone, fed as the renderer feeds it -- a picture's times
+// known three pictures late, nothing at all for one left out, and the pictures lost counted: a
+// picture that takes more than a frame to draw loses the next.
+struct NRCard {
+	double msPerMPixel;               // the network's, at the card's full clock
+	double others100, othersBelow;    // the rest, at the full size and at one below it
+	double clock = 1.0;               // times are so many times longer while no picture is lost
+};
+
+struct NRAutoResult { int first = 0, last = 0, changes = 0, settledAt = -1; unsigned lost = 0; };
+
+static NRAutoResult PlayNRAuto(CNRWorkingSize& size, const NRCard& card, const UINT w, const UINT h, const double frameMs, const double madeMs, const int pictures, const int changeAt = -1, const double more = 0)
+{
+	NRAutoResult r;
+	std::mt19937 rng(7);
+	std::uniform_real_distribution<double> noise(-1.0, 1.0);
+	size.SetFilm(w, h, frameMs, false);
+	r.first = size.Percent();
+	double extra = 0;
+	std::deque<std::pair<double, double>> times;
+	int drawn = 0, sinceLost = 0;
+	for (int n = 0; n < pictures; n++) {
+		if (n == changeAt) {
+			extra = more;
+			size.Again();
+			size.SetFilm(w, h, frameMs, false);
+		}
+		const int p = size.Percent();
+		const double full = card.msPerMPixel * w * h / 1e6 * p * p / 1e4, rest = (p < 100 ? card.othersBelow : card.others100) + extra;
+		// Its driver raises the clock for a card that has no time left, and leaves it low otherwise.
+		const double stretch = std::max(1.0, std::min(card.clock, 0.83 * frameMs / (full + rest)));
+		const double network = full * stretch * (1.0 + 0.02 * noise(rng)), span = network + rest * stretch - CNRWorkingSize::kLeadMs + noise(rng);
+		times.push_back({ span, network });
+		const std::pair<double, double> known = times.size() > 3 ? times[times.size() - 4] : std::pair{ -1.0, -1.0 };
+		size.SetFilm(w, h, frameMs, true);
+		if (size.Add(known.first, known.second, madeMs, r.lost)) {
+			r.changes++;
+			r.lost += 7;   // the network starting over
+			n += 7;
+		}
+		if (size.Settled() && r.settledAt < 0) {
+			r.settledAt = n;
+		}
+		// drawn from the sample to the GPU being done, give or take what a desktop does; a frame at most
+		if (frameMs > 0 && span + CNRWorkingSize::kLeadMs + madeMs + 6.0 * noise(rng) > 0.995 * frameMs) {
+			r.lost++;
+			n++;
+			sinceLost = 0;
+		}
+		drawn++;
+		sinceLost++;
+	}
+	r.last = size.Percent();
+	return r;
+}
+
+static void RunNRAuto()
+{
+	Out("\n  DLSS 5 NR's working size at Auto, on the times an RTX 4060 took: started at, left at, changes, settled at picture, lost of 5000\n");
+	const double f24 = 1000.0 / 24.0, f60 = 1000.0 / 60.0;
+	const NRCard uhd = { 7.32, 10.9, 15.0 }, wide = { 7.13, 12.8, 11.1 }, hd = { 7.4, 9.0, 10.0 }, idle = { 7.4, 9.0, 10.0, 2.5 };
+	const auto say = [](const char* what, const NRAutoResult& r, const bool ok) {
+		Out("  %-62s %3d %% -> %3d %%, %d change(s), %d, %u\n", what, r.first, r.last, r.changes, r.settledAt, r.lost);
+		Check(ok, what);
+	};
+	CNRWorkingSize::Forget();
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, uhd, 3840, 2160, f24, 0, 5000);
+		say("a 3840x2160 film, half its pictures lost: 55 %, as by hand", r, r.first == 100 && r.last == 55 && r.changes <= 3 && r.lost < 60);
+		CNRWorkingSize next;
+		const NRAutoResult again = PlayNRAuto(next, uhd, 3840, 2160, f24, 0, 5000);
+		say("the same size of film after it, begun where it was left", again, again.first == 55 && again.last == 55 && !again.changes);
+		CNRWorkingSize other;
+		const NRAutoResult o = PlayNRAuto(other, wide, 3840, 1600, f24, 0, 5000);
+		say("a 3840x1600 film after it, begun near its own", o, o.first >= 60 && o.first <= 75 && o.last >= 65 && o.last <= 75 && o.changes <= 2);
+	}
+	CNRWorkingSize::Forget();
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, wide, 3840, 1600, f24, 0, 5000);
+		say("a 3840x1600 film first: 70 %, 75 having played as well", r, r.first == 100 && (r.last == 70 || r.last == 75) && r.changes <= 2);
+	}
+	CNRWorkingSize::Forget();
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, hd, 1920, 1080, f24, 0, 5000);
+		say("a 1080p film: whole", r, r.last == 100 && !r.changes);
+		CNRWorkingSize low;
+		const NRAutoResult l = PlayNRAuto(low, idle, 1920, 1080, f24, 0, 5000);
+		say("the same on a card its driver leaves at a low clock: whole", l, l.last == 100 && !l.changes);
+		const NRAutoResult heavy = PlayNRAuto(size, hd, 1920, 1080, f24, 0, 5000, 300, 24.0);
+		say("the first, the chain 24 ms heavier while it plays", heavy, heavy.last < 100 && heavy.last >= 50 && heavy.changes <= 3);
+		const NRAutoResult light = PlayNRAuto(size, hd, 1920, 1080, f24, 0, 5000, 300, 0.0);
+		say("and light again: larger, once", light, light.last == 100 && light.changes == 1);
+	}
+	CNRWorkingSize::Forget();
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, hd, 1920, 1080, f60, 0, 5000);
+		say("a 1080p film at 60 fps: no room, the smallest", r, r.last == 50 && r.changes <= 3);
+	}
+	CNRWorkingSize::Forget();
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, hd, 1920, 1080, f24, 18.0, 5000);
+		say("a 1080p film, 18 ms of pictures made a frame", r, r.last < 100 && r.last >= 60 && r.changes <= 3);
+	}
+	{
+		CNRWorkingSize size;
+		const NRAutoResult r = PlayNRAuto(size, uhd, 3840, 2160, 0, 0, 500);
+		say("render ahead off, nothing watched: whole", r, r.first == 100 && r.last == 100 && !r.changes);
+	}
+	CNRWorkingSize::Forget();
+	{
+		// A film whose fields come and go keeps the shorter frame once a picture has said it; one that
+		// stops being doubled for good is given its own again by the setting applied (Again).
+		CNRWorkingSize size;
+		size.SetFilm(1920, 1080, f24 / 2, false);
+		const bool bType = size.SetFilm(1920, 1080, f24, true) || true;
+		bool bMoved = false;
+		size.SetFilm(1920, 1080, f24 / 2, true);
+		for (int i = 0; i < 50; i++) {
+			bMoved = size.SetFilm(1920, 1080, i % 2 ? f24 : f24 / 2, true) || bMoved;
+		}
+		Check(bType && !bMoved && !size.Settled(), "a film whose fields come and go is not begun again at each");
+	}
+	CNRWorkingSize::Forget();
+}
+
 static int RunCadence()
 {
 	Head("Cadence slips: the schedule against a simulated screen");
@@ -737,6 +883,31 @@ static int RunCadence()
 	ReportSchedule("23.976@23.976 +300 ppm, no cut: a made picture", nm2, nm2.slipsForced == 1 && nm2.made == 1);
 	const CadenceResult nd2 = RunSchedule(f23, f23, CS::CadenceSlipsOnCutOrMade, none, n, -300);
 	ReportSchedule("23.976@23.976 -300 ppm, no cut: a drop stays one", nd2, nd2.dropped == 1 && nd2.made == 0);
+
+	// A refresh the system misses, its picture replaced by the next: one hitch, and every other
+	// picture on the refresh it would have had. The schedule counts it, and still knows the flips held
+	// back once in 1.024 s from misses that come as they please.
+	{
+		const std::set<long long> few = { 400, 1111, 1950 };
+		for (const auto& [name, fr, pe, step] : { std::tuple("23.976@23.976, three refreshes missed", f23, f23, 1), std::tuple("60@60, three refreshes missed", p60, p60, 1),
+				std::tuple("30@60, three refreshes missed", 1000.0 / 30.0, p60, 2) }) {
+			std::set<long long> at;
+			for (const long long r : few) {
+				at.insert(r / step * step);
+			}
+			CadenceResult a = RunSchedule(fr, pe, CS::CadenceSlipsWhereTheyFall, none, 2400, 0, 0, {}, {}, -1, 0, {});
+			CadenceResult b = RunSchedule(fr, pe, CS::CadenceSlipsWhereTheyFall, none, 2400, 0, 0, {}, {}, -1, 0, at);
+			const bool ok = b.gaps[2 * step] - a.gaps[2 * step] == b.late && b.late >= 1 && b.late <= 3 && b.gaps[1] + b.gaps[3] == a.gaps[1] - (step == 1 ? 2 * b.late : 0) + a.gaps[3]
+				&& b.dropped == a.dropped && b.repeated == a.repeated && b.stuck == 0 && std::abs(b.worstLateMs - a.worstLateMs) < 0.01;
+			ReportSchedule(name, b, ok);
+		}
+		std::set<long long> held;
+		for (double at = 600; at < 2300; at += 1024.0 / f23) {
+			held.insert((long long)at);
+		}
+		const CadenceResult h = RunSchedule(f23, f23, CS::CadenceSlipsWhereTheyFall, none, 2400, 0, 0, {}, {}, -1, 0, held);
+		ReportSchedule("23.976@23.976, a flip held back every 1.024 s", h, h.stuck >= 1 && h.late == held.size());
+	}
 
 	// Where the renderer watches for cuts at all, copying every picture out and measuring it:
 	// only where slips come often enough to be seen (kSlipsOften). Every picture of the run's
@@ -956,6 +1127,7 @@ static int RunCadence()
 			"a rate near the target's, or a multiple, is taken for it; another leaves every refresh its picture");
 	}
 
+	RunNRAuto();
 	if (g_report) {
 		fclose(g_report);
 		g_report = nullptr;
@@ -1103,6 +1275,44 @@ static int RunCadenceCut(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wcha
 	return (n > 0 && measured > 0 && !g_failures) ? 0 : 1;
 }
 
+// The renderer reads the detector's answer once a picture, when CGpuDone has said the GPU is done
+// with it, and takes no answer for no cut. Shots of four pictures, two by turns -- the detector calls
+// none before it has seen three pictures of a shot --: every answer told at that one reading, and
+// every cut called, on the picture that opens a shot.
+static void CutTold(ID3D11Device* dev, ID3D11DeviceContext* ctx, const Tex2D_t& texA, const std::vector<uint8_t>& a, const UINT W, const UINT H)
+{
+	std::vector<uint8_t> other(a.size());   // the other shot: the picture upside down, in negative
+	for (size_t y = 0; y < H; y++) {
+		for (size_t x = 0; x < 4 * (size_t)W; x++) {
+			other[4 * W * y + x] = (x & 3) == 3 ? 255 : 255 - a[4 * W * (H - 1 - y) + x];
+		}
+	}
+	Tex2D_t texB;
+	CSceneCut cut;
+	CGpuDone done;
+	CPreciseSleep sleep;
+	int asked = 0, told = 0, right = 0, cuts = 0;
+	if (UploadBgra(dev, W, H, other, texB) && cut.Init(dev)) {
+		for (int n = 0; n < 60; n++) {
+			ID3D11ShaderResourceView* pShot = (n / 4) & 1 ? texB.pShaderResource.p : texA.pShaderResource.p;
+			if (!cut.Measure(dev, ctx, pShot, W, H, 0, 203.0f, (uint64_t)n + 1)) {
+				continue;   // the first, which nothing comes before
+			}
+			done.Mark(dev, ctx);
+			const long long tickLatest = (long long)GetPreciseTick() + (long long)GetPreciseTicksPerSecond();
+			const bool bDone = done.WaitUntil(ctx, sleep, tickLatest, [] { return true; }) != 0;
+			const int answer = bDone ? cut.Read(ctx, (uint64_t)n + 1) : -1;
+			asked++;
+			told += answer >= 0 ? 1 : 0;
+			cuts += answer == 1 ? 1 : 0;
+			right += answer == (n % 4 == 0 ? 1 : 0) ? 1 : 0;
+		}
+	}
+	Out("  the detector's answer at %ux%u, read once as soon as the GPU is done: told %d of %d, %d cuts, %d right\n", W, H, told, asked, cuts, right);
+	Check(asked == 59 && told == asked && right == asked,
+		std::format("the detector's answer is there the one time it is read at {}x{}", W, H).c_str());
+}
+
 static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wchar_t* image)
 {
 	Head("Cadence slips: the picture made between two");
@@ -1228,9 +1438,9 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 			Check(bMaker, std::format("the frame maker at {}x{} ({})", W, H, (const char*)CW2A(maker.Status().c_str())).c_str());
 			if (bMaker) {
 				// What it should make: a synthesis of its own, its first picture, in the cells the
-				// renderer takes at this size (4 past 2560 wide).
+				// renderer takes at this size and for this motion.
 				CEchoSynth11 expectedSynth;
-				expectedSynth.SetAnalysisScale(W > 2560 ? 4 : 2);
+				expectedSynth.SetAnalysisScale(maker.SynthCells());
 				std::vector<uint8_t> expected;
 				const bool bExpected = expectedSynth.Init(dev) && expectedSynth.Ensure(dev, W, H)
 					&& expectedSynth.Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f)
@@ -1239,6 +1449,52 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 				const char* how = maker.LastMotion() == CFrameMaker::Motion::OpticalFlow ? "Optical Flow on the pair"
 					: maker.LastMotion() == CFrameMaker::Motion::EchoStorm ? "EchoStorm on the pair" : "no motion";
 				Out("  the frame maker on its own, %s: PSNR against the picture truly there %.2f dB\n", how, PsnrBgra(truth, own, W, H, true, margin));
+
+				// OccFGv2 asked for, stepped down where the GPU has no time for it (CFrameMaker::StepDownOcc):
+				// EchoFG's picture then, and its own again once asked for again. Each expected from a
+				// synthesis that has made as many pictures, which the grain's seed counts: two so far, by EchoFG.
+				std::vector<uint8_t> occ, light, back, occWant, lightWant, backWant;
+				const auto make = [&](std::vector<uint8_t>& out) {
+					return maker.Make(ctx, t, 0, flow.MotionView(), 0, false) && ReadTexture(dev, ctx, maker.Made(0).pTexture, 4, out);
+				};
+				const uint32_t echoCells = maker.SynthCells();
+				maker.SetGenerator(CFrameMaker::Generator::OccFGv2, maker.VfgMode());
+				bool bSteps = maker.MakesOcc() && make(occ) && maker.StepDownOcc() && maker.SteppedOffOcc() && !maker.StepDownOcc() && make(light);
+				maker.SetGenerator(CFrameMaker::Generator::OccFGv2, maker.VfgMode());
+				bSteps = bSteps && maker.MakesOcc() && make(back);
+				maker.SetGenerator(CFrameMaker::Generator::EchoFG, maker.VfgMode());
+				bSteps = bSteps && !maker.MakesOcc() && !maker.SteppedOffOcc();
+				// VFG asked for, OccFGv2 standing in: each too slow in its turn, one after the other;
+				// OccFGv2 left first, on the hiccups VFG had no time for, is not taken up again; and
+				// all of it again once asked for again.
+				using Gen = CFrameMaker::Generator;
+				const unsigned mode = maker.VfgMode();
+				bool bLadder = true;
+				for (const bool bOccFirst : { false, true }) {
+					maker.SetGenerator(Gen::Vfg, CVfgGenerator::Medium, true);
+					bLadder = bLadder && maker.Wanted() == Gen::Vfg && maker.VfgMode() == CVfgGenerator::Medium && maker.MakesOcc();
+					bLadder = bLadder && maker.StepDown() && maker.Wanted() == Gen::Vfg && maker.VfgMode() == CVfgGenerator::Low;
+					bLadder = bLadder && (!bOccFirst || maker.StepDownOcc());
+					bLadder = bLadder && maker.StepDown() && maker.Wanted() == Gen::OccFGv2 && maker.SteppedOffVfg() && maker.MakesOcc() == !bOccFirst;
+					bLadder = bLadder && !maker.StepDown() && maker.StepDownOcc() == !bOccFirst && !maker.MakesOcc() && maker.SteppedOffOcc();
+				}
+				maker.SetGenerator(Gen::EchoFG, mode);
+				Check(bLadder, "too slow, VFG gives way to its low model, to OccFGv2, then to EchoFG");
+				CEchoSynth11 want[2];
+				want[0].SetAnalysisScale(echoCells);
+				want[1].SetJudged(true);
+				for (CEchoSynth11& w : want) {
+					bSteps = bSteps && w.Init(dev) && w.Ensure(dev, W, H);
+				}
+				for (int i = 1; i <= 5 && bSteps; i++) {   // the third picture OccFGv2's, the fourth EchoFG's, the fifth OccFGv2's
+					for (int k = 0; k < 2 && bSteps; k++) {
+						std::vector<uint8_t>* const out = i == 3 && k == 1 ? &occWant : i == 4 && k == 0 ? &lightWant : i == 5 && k == 1 ? &backWant : nullptr;
+						bSteps = want[k].Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f)
+							&& (!out || ReadTexture(dev, ctx, texOut.pTexture, 4, *out));
+					}
+				}
+				Check(bSteps && occ == occWant && light == lightWant && back == backWant && occ != light,
+					std::format("OccFGv2 stepped down makes EchoFG's picture, and its own again once asked for, at {}x{}", W, H).c_str());
 			}
 		}
 
@@ -1248,9 +1504,9 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 		// the frame maker given the vectors in a view of the caller's, as the renderer gives the
 		// stage's, under a name -- the vectors changed in the middle of the pair under a new one,
 		// which must be analysed again: kept under the old name, the picture comes out otherwise.
-		{
+		for (const bool bOcc : { false, true }) {
+			const char* const who = bOcc ? "OccFGv2" : "EchoFG";
 			const float times[4] = { 0.2f, 0.4f, 0.6f, 0.8f };
-			const uint32_t cells = W > 2560 ? 4 : 2;
 			D3D11_TEXTURE2D_DESC md = {};
 			flow.Motion()->GetDesc(&md);
 			md.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1263,13 +1519,13 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 			CComPtr<ID3D11ShaderResourceView> slotView;
 			// (each its own, from its first picture: the grain's seed counts the pictures made)
 			CEchoSynth11 kept, fresh, fresh2, stale;
-			for (CEchoSynth11* s : { &kept, &fresh, &fresh2, &stale }) {
-				s->SetAnalysisScale(cells);
+			for (CEchoSynth11* s : { &kept, &fresh }) {
+				s->SetJudged(bOcc);
+				s->SetAnalysisScale(4);
 			}
 			bool bKeep = SUCCEEDED(dev->CreateTexture2D(&md, nullptr, &slot)) && SUCCEEDED(dev->CreateTexture2D(&md, &zeroData, &still))
 				&& SUCCEEDED(dev->CreateShaderResourceView(slot, nullptr, &slotView))
-				&& kept.Init(dev) && kept.Ensure(dev, W, H) && fresh.Init(dev) && fresh.Ensure(dev, W, H)
-				&& fresh2.Init(dev) && fresh2.Ensure(dev, W, H) && stale.Init(dev) && stale.Ensure(dev, W, H);
+				&& kept.Init(dev) && kept.Ensure(dev, W, H) && fresh.Init(dev) && fresh.Ensure(dev, W, H);
 			int same = 0, made = 0;
 			for (const float tk : times) {
 				std::vector<uint8_t> k, f;
@@ -1289,6 +1545,12 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 			bool bMaker = bKeep && sp.Init(dev, spError) && maker.Take(dev, ctx, texA.pTexture, whole, bStarted)
 				&& maker.Take(dev, ctx, texC.pTexture, whole, bStarted)
 				&& maker.Prepare(dev, ctx, sp.InputLayout(), sp.VertexShader(), sp.SamplerPoint(), sp.SamplerLinear());
+			maker.SetGenerator(bOcc ? CFrameMaker::Generator::OccFGv2 : CFrameMaker::Generator::EchoFG, maker.VfgMode());
+			for (CEchoSynth11* s : { &fresh2, &stale }) {
+				s->SetJudged(bOcc);
+				s->SetAnalysisScale(maker.SynthCells());
+				bMaker = bMaker && s->Init(dev) && s->Ensure(dev, W, H);
+			}
 			int sameMaker = 0, madeMaker = 0;
 			bool bStaleDiffers = false;
 			for (int i = 0; i < 4 && bMaker; i++) {
@@ -1305,13 +1567,15 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 				sameMaker += bMaker && k == f ? 1 : 0;
 				bStaleDiffers = bStaleDiffers || (bMaker && i >= 2 && o != f);
 			}
-			Out("  %dx%d, cells of %u, four pictures of one pair, the pair's passes kept: %d of %d the same to the byte as made from nothing;"
+			Out("  %s, %dx%d, cells of %u, four pictures of one pair, the pair's passes kept: %d of %d the same to the byte as made from nothing;"
 				" through the frame maker, the vectors renamed after two, %d of %d; kept under the old name, the renamed ones %s\n",
-				W, H, cells, same, made, sameMaker, madeMaker, bStaleDiffers ? "come out otherwise" : "come out the same");
-			Check(made == 4 && same == 4, std::format("EchoFG's pictures from the pair's kept passes are those made from nothing at {}x{}", W, H).c_str());
-			Check(madeMaker == 4 && sameMaker == 4, std::format("the frame maker keeps the pair's passes only under the same name at {}x{}", W, H).c_str());
-			Check(bStaleDiffers, std::format("the vectors renamed change the picture, so the check above can fail at {}x{}", W, H).c_str());
+				who, W, H, kept.AnalysisScale(), same, made, sameMaker, madeMaker, bStaleDiffers ? "come out otherwise" : "come out the same");
+			Check(made == 4 && same == 4, std::format("{}'s pictures from the pair's kept passes are those made from nothing at {}x{}", who, W, H).c_str());
+			Check(madeMaker == 4 && sameMaker == 4, std::format("the frame maker keeps {}'s passes of a pair only under the same name at {}x{}", who, W, H).c_str());
+			Check(bStaleDiffers, std::format("the vectors renamed change {}'s picture, so the check above can fail at {}x{}", who, W, H).c_str());
 		}
+
+		CutTold(dev, ctx, texA, a, (UINT)W, (UINT)H);
 
 		// What each part costs the GPU: the detector, the copy of the video area, the motion of
 		// both pictures from nothing, the synthesis.
@@ -1328,18 +1592,24 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 				flow.Measure(ctx, texA.pShaderResource, nullptr, 0, 203.0f);
 				flow.Measure(ctx, texC.pShaderResource, texA.pShaderResource, 0, 203.0f);
 			});
-			const double synthMs = GpuMs(dev, ctx, 10, [&] {
-				synth.Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f);
-			});
-			// The pictures after the first of a pair: the warming up leaves the pair's passes, which
-			// every timed one keeps.
-			const double keptMs = GpuMs(dev, ctx, 10, [&] {
-				synth.Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f, 1);
-			});
-			synth.Forget();
-			Out("  GPU, %dx%d: every picture, the copy %.3f ms and the detector %.3f ms; a made picture, the motion %.2f ms and the synthesis %.2f ms\n",
-				W, H, copyMs, cutMs, flowMs, synthMs);
-			Out("  GPU, %dx%d: a picture after the first of its pair, the pair's passes kept, %.2f ms of synthesis\n", W, H, keptMs);
+			Out("  GPU, %dx%d: every picture, the copy %.3f ms and the detector %.3f ms; a made picture's motion %.2f ms\n",
+				W, H, copyMs, cutMs, flowMs);
+			for (const bool bOcc : { false, true }) {
+				CEchoSynth11 own;   // in the cells the filter gives it: EchoStorm's vectors, 2 up to 2560 wide
+				own.SetJudged(bOcc);
+				own.SetAnalysisScale(W > 2560 ? 4 : 2);
+				Check(own.Init(dev) && own.Ensure(dev, W, H), bOcc ? "OccFGv2 for its cost" : "EchoFG for its cost");
+				const double firstMs = GpuMs(dev, ctx, 10, [&] {
+					own.Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f);
+				});
+				// The pictures after the first of a pair: the warming up leaves the pair's passes, which
+				// every timed one keeps.
+				const double keptMs = GpuMs(dev, ctx, 10, [&] {
+					own.Make(ctx, texA.pShaderResource, texC.pShaderResource, flow.MotionView(), outUav, t, 0, 203.0f, 0.6f, 1.0f, 1);
+				});
+				Out("  GPU, %dx%d: %s's synthesis %.2f ms the first of a pair, %.2f ms each after it, the pair's passes kept\n",
+					W, H, bOcc ? "OccFGv2" : "EchoFG", firstMs, keptMs);
+			}
 		}
 		Check(bCost, "the costs measured");
 	}

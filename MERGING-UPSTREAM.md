@@ -166,16 +166,19 @@ notice its absence.
 | The statistics laid out as the pipeline, each step with its GPU time | `Source/DX11VideoProcessorStats.cpp` (`GetStatsText`), `Source/DLSS/DlssTiming.cpp` | `playback_test --file <film> --only 4`, `--afternr` |
 | mpv prescalers: FSRCNNX 8/16, RAVU-zoom, ArtCNN, Anime4K, the AR entries | `Source/Upscale/`, `Source/DX11VideoProcessorMpv.cpp`, `Shaders/mpv/` | `--tmpvport`, `--tupscale`, `--scalers` |
 | Chroma: Jinc (EWA), libplacebo's EWA Lanczos Sharp (the default), EWA Ginseng and EWA Lanczos4 Sharpest, RAVU-zoom, FSRCNNX 8 AR | `Source/Shaders.cpp` (`kEwaKernels`), `Source/DX11VideoProcessorMpv.cpp` | `--tchroma`, `--chroma`, `--chroma10`, `--chroma --ewa [--upscale]` |
+| The artifact removal on the decoded planes: debanding, and four deblockings -- on the codec's grid, our own network, PP7 and SPP | `Source/Clean/`, `Source/DX11VideoProcessorClean.cpp`, `Shaders/d3d11/cs_deblock*.hlsl`, `cs_deband.hlsl`, `Source/res/deblock_net.bin` (made by `tools/dlssnr_probe/deblock_net`) | `--tclean`, `playback_test --clean` |
+| Hiding a channel's logo | `Source/Logo/`, `Source/DX11LogoHider.cpp`, `Shaders/d3d11/cs_logo_*.hlsl` | `--tlogo`, `playback_test --logo` |
+| The sharpening of the picture as it is shown, and the moving dither | `Source/DX11VideoProcessorSharpen.cpp`, `Shaders/d3d11/ps_sharpen.hlsl` | `--tsharpen`, `--tdither` |
 | 4:4:4 pre-pass ("Use this method instead of the video processor's chroma upsampling") | `Source/DX11VideoProcessorMpv.cpp`, `Source/Shaders.cpp` | `shader444_test`, `--chroma10`, `vp444_probe` |
 | The flip model kept on a window (no more freeze) | `Source/DX11VideoProcessor.cpp` | `playback_test --toggle`, `--switch` |
 | Every setting applied while the film plays | `Source/VideoRenderer.cpp`, `DX11VideoProcessor.cpp` | `--toggle`, `--switch`, `--gpu` |
 | The measured peak's start over at a cut on the HDR tab, the jumping picture drawn with its own peak (upstream drew it with the scene before's) | `Shaders/d3d11/cs_hdr_resolve.hlsl`, `Shaders/d3d9/hdr_peak_state.hlsl` (`provisional`), `Source/SettingsPage/` (`IDC_SDR_PEAK_CUTS`) | `--ttonemap`; `playback_test --file <make_hdr_scenes.py's film> --peakcuts 1 --cadence 1` with `MPCVR_PACING_TRACE`, then `pacing_report.py --peak` |
 | The HDR curve on every picture that leaves in HDR, its tab, and the HDR10 metadata held under its cap | `Source/HdrCurve.h`, `Source/DX11VideoProcessorHdrCurve.cpp`, `Shaders/d3d11/ps_hdr_curve.hlsl`, the step in `Process` and `GetPostScaleSteps`, `SendHdrMetadata` in `Render` (`DX11VideoProcessor.cpp`), `IDD_SECTION_HDRCURVE` | `--thdrcurve`, `playback_test --greying`, `playback_test --file <film> --hdrcurve 3 --rtxhdr 1 --hdrout 1` |
-| The HDR curve tuned to the film on a key: the renderer pauses and moves its own graph from a thread of its own, measures the curve's input at sixteen places, puts the film back | `Source/VideoRendererHdrTune.cpp`, `Source/HdrCurveTune.h`, `Source/HdrCurveTuneProbe.h`, `Shaders/d3d11/cs_hdr_tune_hist.hlsl`, `MeasureHdrTune` (`DX11VideoProcessorHdrCurve.cpp`), the flush count in `EndFlush`, the aborts in `Run`, `Stop`, `JoinFilterGraph` (`VideoRenderer.cpp`), the key in `ToggleKeyProc`, controls 4020-4024 | `--thdrtune`, `playback_test --file <film> --hdrtune`, `--cancelat`, `--playat`, `--stopat`, `--bykey` |
+| The HDR curve tuned to the film on a key: the renderer pauses and moves its own graph from a thread of its own, measures the curve's input at sixteen places, puts the film back | `Source/VideoRendererHdrTune.cpp`, `Source/HdrCurveTune.h`, `Source/HdrCurveTuneProbe.h`, `Shaders/d3d11/cs_hdr_tune_hist.hlsl`, `MeasureHdrTune` (`DX11VideoProcessorHdrCurve.cpp`), the flush count in `EndFlush`, the aborts in `Run`, `Stop`, `JoinFilterGraph` (`VideoRenderer.cpp`), the key in `ToggleKeyProc` (`VideoRendererSettings.cpp`), controls 4020-4024 | `--thdrtune`, `playback_test --file <film> --hdrtune`, `--cancelat`, `--playat`, `--stopat`, `--bykey` |
 | Lanczos weights kept finite at integer scale | `Shaders/d3d11/ps_interpolation_lanczos*.hlsl` | `--tupscale` |
 | The paused picture kept across a processor rebuild | `Source/D3D11VP.h`, `DX11VideoProcessor.cpp` | `vp_rebuild_test` |
 | `Tex2D_t::CheckCreate` minding the texture type | `Source/DX11Helper.h` | it compiles, and `--frames 300` |
-| Settings under a key of its own, copied once from the original's | `Source/VideoRenderer.cpp` (`OPT_REGKEY_VIDEORENDERER`, `TakeSettingsOver`), `Source/SettingsPage/SettingsPage.cpp` (`kRegKey`), `distrib/Reset_Settings.cmd` | `playback_test --file <film>`: `settings kept:`; the key in `regedit` |
+| Settings under a key of its own, copied once from the original's | `Source/VideoRendererSettings.cpp` (`OPT_REGKEY_VIDEORENDERER`, `TakeSettingsOver`), `Source/SettingsPage/SettingsPage.cpp` (`kRegKey`), `distrib/Reset_Settings.cmd` | `playback_test --file <film>`: `settings kept:`; the key in `regedit` |
 | The measurement tools themselves | `tools/dlssnr_probe/` | `build.cmd` |
 
 ## Traps we have already fallen into
@@ -188,14 +191,21 @@ notice its absence.
   rarely (`46ed311` is the one change since 0.10.7). `playback_test` reads the steps by name
   and prints them under its old labels, so the report stays comparable.
 - **What is ours alone lives in files of ours.** The parts of `CDX11VideoProcessor` upstream
-  has nothing of are in `DX11VideoProcessorDlss.cpp`, `...Mpv.cpp`, `...Present.cpp` and
-  `...Stats.cpp`; `DX11VideoProcessor.cpp` keeps upstream's code with ours grafted in where
+  has nothing of are in `DX11VideoProcessorDlss.cpp`, `...Mpv.cpp`, `...Present.cpp`,
+  `...Cadence.cpp`, `...Clean.cpp`, `...HdrCurve.cpp`, `...Sharpen.cpp` and `...Stats.cpp`;
+  `DX11VideoProcessor.cpp` keeps upstream's code with ours grafted in where
   it has to be. Moving them out on 25 October 2026 took 1 812 of the 3 071 lines we had
   added to upstream's file out of it, and its contact points with ours from 181 to 140. A
   trial merge with upstream as fetched that day still gave the same 7 conflicts there, all
   in code both sides change: the gain is in what there is to read, not in what conflicts.
   A new function of ours goes in one of those files, and a helper of upstream's that it
-  needs is declared in `DX11VideoProcessorShared.h`, not copied.
+  needs is declared in `DX11VideoProcessorShared.h`, not copied. `VideoRenderer.cpp` is kept
+  the same way: the settings, the presets and the keys are in `VideoRendererSettings.cpp`,
+  the HDR curve's tune in `VideoRendererHdrTune.cpp`. In December 2026 our parts of
+  `Configure`, `UpdateTexures`, `Process` and `Render` followed, each a function called where
+  the text was, and the settings: of upstream 0.11.1's files, `DX11VideoProcessor.cpp` went
+  from 1 939 lines of ours to 1 334, `VideoRenderer.cpp` from 1 415 to 520 and `PropPage.cpp`
+  from 271 to none.
 - **A compute pass sets no render target of its own.** If the caller has just drawn into a
   texture the pass reads, that texture is still bound as a render target and Direct3D
   silently drops its shader resource view: the pass reads zeros. It cost a black picture
@@ -216,10 +226,14 @@ notice its absence.
 - **Generated files.** `Source/Upscale/MpvShaderTables.h` and the marked blocks of
   `compile_shaders.cmd` and `MpcVideoRenderer.rc2` are written by
   `Shaders/mpv/mpv_shaders.py`. Regenerate, never merge them by hand.
-- **Settings are saved by name**, never by position: the `OPT_*` keys in
-  `Source/VideoRenderer.cpp`. The enum values in `Settings_t` are append-only for the same
-  reason, and the two scaling lists carry their value as combo item data so their order can
-  change without moving anybody's setting.
+- **Settings are saved by name**, never by position, and are rows of one table: `kSettings` in
+  `Source/VideoRendererSettings.cpp`, read and written by the same two functions for the
+  filter's own key and the presets'. Upstream has a line a setting in the constructor and
+  another in `SaveSettings`, under a list of `OPT_*` names, none of which `VideoRenderer.cpp`
+  holds here any more: a setting it adds conflicts there. Resolve it by leaving its lines out
+  and giving the table a row, with upstream's name, default and range. The enum values in
+  `Settings_t` are append-only for the same reason, and the two scaling lists carry their
+  value as combo item data so their order can change without moving anybody's setting.
 - **`IVideoRenderer` and `Settings_t` are upstream's, plus ours at the end.** The interface
   keeps upstream's identifier, so anything built against upstream's header finds each method
   by its place in the table and each field by its offset. A method or a field of ours put in
@@ -239,10 +253,13 @@ notice its absence.
   upstream's, and the first change upstream makes to the file is a conflict the size of the
   file: 439 lines for `build_mpcvr.cmd`, tried. `-X ignore-cr-at-eol` hides that conflict
   and leaves the file with both kinds of ending.
-- **Two known conflict points**, both already met: the order of `superRes` and `rtxHDR` in
-  `InitializeD3D11VP` (upstream moved it; keep their order, keep our condition), and
-  `SetDirty()` in `PropPage.h` (upstream added a guard; keep it and keep our
-  `OnDeactivate()`).
+- **A known conflict point**, already met: the order of `superRes` and `rtxHDR` in
+  `InitializeD3D11VP` (upstream moved it; keep their order, keep our condition).
+- **Upstream's settings page is upstream's text**: `Source/PropPage.cpp`, `PropPage.h` and the
+  `IDD_MAINPROPPAGE` dialog are theirs to the byte, and nobody can open that page
+  (`dllmain.cpp` makes ours for its CLSID). A change of theirs there merges by itself; what
+  it adds for the user -- a new box, a new entry in a list -- goes in `Source/SettingsPage/`
+  by hand, and what it saves in the settings' table. The information page in the same file is the one in use.
 - **Upstream's Super Resolution test under Windows' automatic colour management** lives in
   `VPSuperResAllowed` (`Source/DX11VideoProcessorDlss.cpp`), not where upstream asks it.
   This fork asks it once for each turn of the processor, with the depth that turn takes:

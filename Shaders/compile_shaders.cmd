@@ -89,6 +89,9 @@ SET fxc_ps4=%fxcexe% /nologo /O2 /T ps_4_0
 %fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos2_y.cso"      "d3d11\ps_interpolation_lanczos2.hlsl" /DAXIS=1
 %fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_x.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=0
 %fxc_ps4% /Fo "%workdir%\ps_resizer_lanczos3_y.cso"      "d3d11\ps_interpolation_lanczos3.hlsl" /DAXIS=1
+%fxc_ps4% /Fo "%workdir%\ps_resizer_jinc2.cso"           "d3d11\ps_jinc2.hlsl"
+%fxc_ps4% /Fo "%workdir%\ps_resizer_jinc2_dither.cso"    "d3d11\ps_jinc2.hlsl" /DQUANTIZATION=255
+%fxc_ps4% /Fo "%workdir%\ps_resizer_jinc2_dither10.cso"  "d3d11\ps_jinc2.hlsl" /DQUANTIZATION=1023
 
 %fxc_ps4% /Fo "%workdir%\ps_downscaler_box_x.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=0
 %fxc_ps4% /Fo "%workdir%\ps_downscaler_box_y.cso"        "d3d11\ps_convolution.hlsl" /DFILTER=0 /DAXIS=1
@@ -111,6 +114,8 @@ SET fxc_ps4=%fxcexe% /nologo /O2 /T ps_4_0
 
 REM The HDR curve, on every picture that leaves in HDR (Source\HdrCurve.h).
 %fxc_ps4% /Fo "%workdir%\ps_hdr_curve.cso"               "d3d11\ps_hdr_curve.hlsl"
+%fxc_ps4% /Fo "%workdir%\ps_hdr_curve_dither.cso"        "d3d11\ps_hdr_curve.hlsl" /DQUANTIZATION=255
+%fxc_ps4% /Fo "%workdir%\ps_hdr_curve_dither10.cso"      "d3d11\ps_hdr_curve.hlsl" /DQUANTIZATION=1023
 
 %fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq1.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=50
 %fxc_ps4% /Fo "%workdir%\ps_convert_bitmap_to_pq2.cso"   "d3d11\ps_convert_bitmap_to_pq.hlsl" /DSDR_PEAK_LUM=30
@@ -118,12 +123,13 @@ REM The HDR curve, on every picture that leaves in HDR (Source\HdrCurve.h).
 %fxc_ps4% /Fo "%workdir%\ps_dlss_stab_flowframe.cso"     "d3d11\ps_dlss_stabilize.hlsl" /DPASS=0
 %fxc_ps4% /Fo "%workdir%\ps_dlss_stab_flowmotion.cso"    "d3d11\ps_dlss_stabilize.hlsl" /DPASS=1
 %fxc_ps4% /Fo "%workdir%\ps_dlss_stab_stabilize.cso"     "d3d11\ps_dlss_stabilize.hlsl" /DPASS=2
+%fxc_ps4% /Fo "%workdir%\ps_dlss_stab_sharp.cso"         "d3d11\ps_dlss_stabilize.hlsl" /DPASS=2 /DSHARP=1
 %fxc_ps4% /Fo "%workdir%\ps_dlss_stab_snapmotion.cso"    "d3d11\ps_dlss_stabilize.hlsl" /DPASS=3
-%fxc_ps4% /Fo "%workdir%\ps_dlss_stab_blockmotion.cso"   "d3d11\ps_dlss_stabilize.hlsl" /DPASS=4
 
 %fxc_ps4% /Fo "%workdir%\ps_dlss_compose_diff.cso"      "d3d11\ps_dlss_compose.hlsl" /DPASS=0
 %fxc_ps4% /Fo "%workdir%\ps_dlss_compose_reducex.cso"   "d3d11\ps_dlss_compose.hlsl" /DPASS=7
 %fxc_ps4% /Fo "%workdir%\ps_dlss_compose_reducey.cso"   "d3d11\ps_dlss_compose.hlsl" /DPASS=8
+%fxc_ps4% /Fo "%workdir%\ps_dlss_compose_effect.cso"    "d3d11\ps_dlss_compose.hlsl" /DPASS=9
 
 SET fxc_cs5=%fxcexe% /nologo /O2 /T cs_5_0
 %fxc_cs5% /Fo "%workdir%\cs_dlss_global_motion.cso"      "d3d11\cs_dlss_global_motion.hlsl"
@@ -133,13 +139,16 @@ SET fxc_cs5=%fxcexe% /nologo /O2 /T cs_5_0
 %fxc_cs5% /Fo "%workdir%\cs_dlss_scene_cut.cso"         "d3d11\cs_dlss_scene_cut.hlsl" /DPASS=2
 %fxc_cs5% /Fo "%workdir%\cs_dlss_scene_sums.cso"        "d3d11\cs_dlss_scene_cut.hlsl" /DPASS=1
 
+SET fxc_ps5=%fxcexe% /nologo /O2 /T ps_5_0
 %fxc_ps4% /Fo "%workdir%\ps_mpv_luma.cso"                "d3d11\ps_mpv_prescale.hlsl" /DPASS=1
-%fxc_ps4% /Fo "%workdir%\ps_mpv_combine.cso"             "d3d11\ps_mpv_prescale.hlsl" /DPASS=2
+%fxc_ps5% /Fo "%workdir%\ps_mpv_combine.cso"             "d3d11\ps_mpv_prescale.hlsl" /DPASS=2
 %fxc_ps4% /Fo "%workdir%\ps_mpv_chroma_plane.cso"        "d3d11\ps_mpv_prescale.hlsl" /DPASS=3
-%fxc_ps4% /Fo "%workdir%\ps_mpv_combine_ar.cso"          "d3d11\ps_mpv_prescale.hlsl" /DPASS=4
-%fxc_ps4% /Fo "%workdir%\ps_mpv_chroma_ar.cso"           "d3d11\ps_mpv_prescale.hlsl" /DPASS=5
+%fxc_ps5% /Fo "%workdir%\ps_mpv_combine_ar.cso"          "d3d11\ps_mpv_prescale.hlsl" /DPASS=4
+%fxc_ps5% /Fo "%workdir%\ps_mpv_chroma_ar.cso"           "d3d11\ps_mpv_prescale.hlsl" /DPASS=5
 
 SET fxc_ps5=%fxcexe% /nologo /O2 /T ps_5_0
+REM The stabilizer's block motion: shader model 5 for the texels it gathers four at a time.
+%fxc_ps5% /Fo "%workdir%\ps_dlss_stab_blockmotion.cso"   "d3d11\ps_dlss_stabilize.hlsl" /DPASS=4
 REM Sharpening. PASS 2 is the unsharp mask held to what the neighbours cover;
 REM PASS 5 is adaptive-sharpen, which needs shader model 5 for its 25 taps; PASS 3 is
 REM AMD's contrast adaptive sharpening.
@@ -164,6 +173,22 @@ SET fxc_cs5=%fxcexe% /nologo /O2 /T cs_5_0
 %fxc_cs5% /Fo "%workdir%\cs_deblock_spp2.cso"  "d3d11\cs_deblock.hlsl" /DMODE=0 /DSHIFTS=8 /DCHANNELS=2
 %fxc_cs5% /Fo "%workdir%\cs_deband1.cso"   "d3d11\cs_deband.hlsl" /DCHANNELS=1
 %fxc_cs5% /Fo "%workdir%\cs_deband2.cso"   "d3d11\cs_deband.hlsl" /DCHANNELS=2
+%fxc_cs5% /Fo "%workdir%\cs_grid_measure1.cso"  "d3d11\cs_deblock_grid.hlsl" /DPASS=0 /DCHANNELS=1
+%fxc_cs5% /Fo "%workdir%\cs_grid_measure2.cso"  "d3d11\cs_deblock_grid.hlsl" /DPASS=0 /DCHANNELS=2
+%fxc_cs5% /Fo "%workdir%\cs_grid_decide.cso"  "d3d11\cs_deblock_grid.hlsl" /DPASS=1
+%fxc_cs5% /Fo "%workdir%\cs_grid_filter1.cso"  "d3d11\cs_deblock_grid.hlsl" /DPASS=2 /DCHANNELS=1
+%fxc_cs5% /Fo "%workdir%\cs_grid_filter2.cso"  "d3d11\cs_deblock_grid.hlsl" /DPASS=2 /DCHANNELS=2
+%fxc_cs5% /Fo "%workdir%\cs_net_means2.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=0 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_means3.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=0 /DPLANES=3
+%fxc_cs5% /Fo "%workdir%\cs_net_halve.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=1 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_first2.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=2 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_first3.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=2 /DPLANES=3
+%fxc_cs5% /Fo "%workdir%\cs_net_down.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=3 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_middle.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=4 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_up.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=5 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_join.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=6 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_last2.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=7 /DPLANES=2
+%fxc_cs5% /Fo "%workdir%\cs_net_last3.cso" "d3d11\cs_deblock_net.hlsl" /DPASS=7 /DPLANES=3
 
 REM Hiding a channel's logo, Source\Logo\LogoParams.h: the planes copied out (the luma
 REM the logo is looked for in, its box, the whole plane), and the logo taken out.
@@ -204,10 +229,19 @@ REM EchoFG, EchoStorm's frame synthesis: an entry point for each pass (Source\Fr
 %fxc_cs5% /Fo "%workdir%\cs_echo_synth_hyp2.cso" "d3d11\cs_echo_synth.hlsl" /E Hyp2
 %fxc_cs5% /Fo "%workdir%\cs_echo_synth_holes.cso" "d3d11\cs_echo_synth.hlsl" /E Holes
 %fxc_cs5% /Fo "%workdir%\cs_echo_synth_synth.cso" "d3d11\cs_echo_synth.hlsl" /E Synth
-%fxc_cs5% /Fo "%workdir%\cs_echo_synth_markprep.cso" "d3d11\cs_echo_synth.hlsl" /E MarkPrep
-%fxc_cs5% /Fo "%workdir%\cs_echo_synth_marklarge.cso" "d3d11\cs_echo_synth.hlsl" /E MarkLarge
-%fxc_cs5% /Fo "%workdir%\cs_echo_synth_markupdate.cso" "d3d11\cs_echo_synth.hlsl" /E MarkUpdate
 %fxc_cs5% /Fo "%workdir%\cs_echo_synth_grainstat.cso" "d3d11\cs_echo_synth.hlsl" /E GrainStat
+%fxc_cs5% /Fo "%workdir%\cs_echo_synth_makeview.cso" "d3d11\cs_echo_synth.hlsl" /E MakeView
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_half.cso" "d3d11\cs_echo_judge.hlsl" /E Half
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_field.cso" "d3d11\cs_echo_judge.hlsl" /E Field
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_refine.cso" "d3d11\cs_echo_judge.hlsl" /E Refine
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_median.cso" "d3d11\cs_echo_judge.hlsl" /E Median
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_froma.cso" "d3d11\cs_echo_judge.hlsl" /E FromA
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_own.cso" "d3d11\cs_echo_judge.hlsl" /E Own
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_keep.cso" "d3d11\cs_echo_judge.hlsl" /E Keep
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_judge.cso" "d3d11\cs_echo_judge.hlsl" /E Judge
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_weigh.cso" "d3d11\cs_echo_judge.hlsl" /E Weigh
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_draw.cso" "d3d11\cs_echo_judge.hlsl" /E Draw
+%fxc_cs5% /Fo "%workdir%\cs_echo_judge_grain.cso" "d3d11\cs_echo_judge.hlsl" /E Grain
 REM Edge Aegis, Veyra's FlowRefine and FlowFill on EchoFG's vectors (Source\FrameGen\EdgeAegis.cpp).
 %fxc_cs5% /Fo "%workdir%\cs_motion_edge_refine.cso" "d3d11\cs_motion_edge.hlsl" /E Refine
 %fxc_cs5% /Fo "%workdir%\cs_motion_edge_fill.cso" "d3d11\cs_motion_edge.hlsl" /E Fill
