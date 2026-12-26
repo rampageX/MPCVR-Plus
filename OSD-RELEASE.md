@@ -1,17 +1,14 @@
-# MPCVR-Plus OSD v1.0.14 (3.5)
+# MPCVR-Plus OSD v1.0.15 (3.6)
 
-## Audio
+Based on [MPCVR-Plus 3.6](https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.6).
 
-- Recognize DTS 96/24 and DTS-ES through the MPC-BE decoder profile.
-- Display nominal 24-bit source depth for confirmed DTS 96/24, including remuxed files whose graph reports 32-bit samples.
-- Preserve decoded PCM precision and existing behavior for other codecs.
+- Updates to MPC Video Renderer build 3025 and integrates upstream OccFGv2, deblocking, scaling and EchoFG improvements.
+- Retains OSD Plus audio information, including DTS 96/24 recognition, and dark settings integration.
+- Tested in MPC-BE by the maintainer.
 
-## Build provenance
+## Build
 
-- Accepted source: `df583ab895634898b0fae4b63464e4f4926d8007`.
-- [Win32 and x64 OSD build](https://github.com/rampageX/MPCVR-Plus/actions/runs/50619501278) completed successfully.
-- Original and losslessly cut DTS 96/24 samples passed playback verification.
+- Source: `e6ce40361565c87ec2c7f46c6e38ff0cc500a3fb`
+- [Windows x86 and x64 build](https://github.com/rampageX/MPCVR-Plus/actions/runs/51870359961)
 
-## Downloads
-
-The ZIP includes both filter architectures, installation scripts, documentation, licenses and BUILD-INFO.json. SHA256SUMS.txt is provided separately.
+The archive includes both architectures and installation scripts.
