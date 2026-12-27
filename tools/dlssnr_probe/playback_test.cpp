@@ -29,6 +29,7 @@
 //   playback_test.exe [--seconds 20] [--size 800x450] [--window 1280x720] [--fps 23.976] [--only N] [--scalers]
 //   playback_test.exe --mainpage N    shows the filter's settings page for N seconds
 //                                     --section K picks which of its sections to show
+//                                     --offdesktop keeps its window off the screen, the picture taken all the same
 //   playback_test.exe --chroma10 <png>  --chroma in ten bits: P010 against a Y410 reference
 //   playback_test.exe --chroma <png> --ewa   libplacebo's polar kernels on the chroma instead of the
 //                                     list's methods, each through the Jinc (EWA) entry
@@ -134,7 +135,7 @@ static bool g_bSharpenCal = false;
 static int g_calUpscaling = -1;
 static constexpr int kCleanQ = 8;
 static int g_filmDeblock = -1;         // --file: --deblock N, 0 off
-static int g_filmDeblockMethod = DEBLOCK_PP7;   // --file: --spp, the heavier method
+static int g_filmDeblockMethod = DEBLOCK_PP7;   // --file: --spp, --neural or --ongrid, another method
 static int g_filmDeband = -1;          // --file: --deband N, 0 off
 static bool g_bToggle = false;         // --toggle: settings changed while the film plays
 static bool g_bToggleHdr = false;      // --toggle --hdr: with HDR passthrough, the case that freezes
@@ -161,7 +162,7 @@ static int g_filmSdrTm = -1;      // --sdrtm 0 Fixed, 1 Metadata, 2 Measured
 static int g_filmToSdr = -1;      // --tosdr 0|1
 static int g_filmPreferDovi = -1; // --prefdovi 0|1
 static int g_filmCadence = -1;    // --cadence 0..2: where the cadence slips go (CADENCE_SLIPS_*)
-static int g_filmFrameGen = -1;   // --framegen 0..6: the frame generation (FRAMEGEN_*; 5 RIFE, 6 OccFGv2)
+static int g_filmFrameGen = -1;   // --framegen 0..7: the frame generation (FRAMEGEN_*; 5 RIFE, 6 OccFGv2, 7 OccFGv2 + RIFE)
 static int g_filmFrameGenTarget = 0; // --fgtarget N: at N pictures a second, the screen put in that rate; 0, its own
 static int g_filmFrameGenTargetTo = -1; // --fgtargetto N: and changed to N three seconds in, as Apply does
 static int g_filmFrameGenTo = -1;       // --framegento N: or the frame generation itself
@@ -2060,7 +2061,7 @@ static int ShowGreying()
 	int wrongFg = 0;
 	for (const bool bD3D11 : { false, true }) {
 		for (const bool bAhead : { false, true }) {
-			for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2 }) {
+			for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2, (int)FRAMEGEN_OccRife }) {
 			for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 				Settings_t sets;
 				sets.bUseD3D11 = bD3D11;
@@ -2081,7 +2082,7 @@ static int ShowGreying()
 					|| g.bCadenceSlips != (bList && fg == FRAMEGEN_Off) || !bOthersKept;
 				wrongFg += bWrong;
 				printf("%-9s %-9s %-9s %-8s %-8s %-8s %-9s %-8s %-6s%s\n", bD3D11 ? "yes" : "no", bAhead ? "on" : "off",
-					fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : "EchoFG",
+					fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : fg == FRAMEGEN_OccRife ? "OccFGv2 + RIFE" : "EchoFG",
 					slips == CADENCE_SLIPS_OnCutOrMade ? "ticked" : "-",
 					g.bFrameGenList ? "live" : "GREYED", g.bFrameGenTarget ? "live" : "GREYED", g.bFrameGenVfg ? "live" : "GREYED",
 					g.bCadenceSlips ? "live" : "GREYED", bOthersKept ? "kept" : "MOVED", bWrong ? "   <-- WRONG" : "");
@@ -2114,7 +2115,7 @@ static int ShowGreying()
 	for (const bool bD3D11 : { false, true }) {
 		for (const int dlss : { 0, 1, 2, 3, 4 }) {   // none, DLSS 5 NR, DLSS SR, DLSS SR with its DLAA, the Picture cleaner
 			for (const bool bAhead : { false, true }) {
-				for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2 }) {
+				for (const int fg : { (int)FRAMEGEN_Off, (int)FRAMEGEN_Auto, (int)FRAMEGEN_Vfg, (int)FRAMEGEN_EchoFG, (int)FRAMEGEN_Rife, (int)FRAMEGEN_OccFGv2, (int)FRAMEGEN_OccRife }) {
 					for (const int slips : { (int)CADENCE_SLIPS_OnCut, (int)CADENCE_SLIPS_OnCutOrMade }) {
 						Settings_t sets;
 						sets.bUseD3D11 = bD3D11;
@@ -2164,7 +2165,7 @@ static int ShowGreying()
 							printf("%-6s %-7s %-6s %-9s %-8s %-6s %-6s %-6s %-8s %-11s %-8s %-6s%s\n", bD3D11 ? "yes" : "no",
 								dlss == 0 ? "none" : dlss == 1 ? "NR" : dlss == 2 ? "SR" : dlss == 3 ? "SR+DLAA" : "cleaner",
 								bAhead ? "on" : "off",
-								fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : "EchoFG",
+								fg == FRAMEGEN_Off ? "off" : fg == FRAMEGEN_Auto ? "auto" : fg == FRAMEGEN_Vfg ? "VFG" : fg == FRAMEGEN_Rife ? "RIFE" : fg == FRAMEGEN_OccFGv2 ? "OccFGv2" : fg == FRAMEGEN_OccRife ? "OccFGv2 + RIFE" : "EchoFG",
 								slips == CADENCE_SLIPS_OnCutOrMade ? "made" : "cut",
 								g.bMotionSR ? "live" : "GREYED", g.bMotionNR ? "live" : "GREYED", g.bMotionDlaa ? "live" : "GREYED",
 								g.bMotionMade ? "live" : "GREYED", g.bMotionResolution ? "live" : "GREYED",
@@ -2357,6 +2358,9 @@ static Result RunConfig(HMODULE hFilter, HWND hwnd, const Config& config, SIZE s
 		// is still to step aside for it.
 		sets.iDeblock = config.iDeblock > 0 ? config.iDeblockMethod : DEBLOCK_Off;
 		sets.bDeband = config.iDeband > 0;
+		// Nor the grain over it, which is added on purpose and would be scored as an error: the
+		// grain has its own suite, --tgrain.
+		sets.iCleanGrain = 0;
 		if (config.iDeblock > 0) {
 			sets.iDeblockLevel = config.iDeblock;
 		}
@@ -4131,6 +4135,10 @@ int wmain(int argc, wchar_t* argv[])
 			g_filmDeblock = _wtoi(argv[i + 1]);
 		} else if (!wcscmp(argv[i], L"--spp")) {
 			g_filmDeblockMethod = DEBLOCK_SPP;
+		} else if (!wcscmp(argv[i], L"--neural")) {
+			g_filmDeblockMethod = DEBLOCK_Net;
+		} else if (!wcscmp(argv[i], L"--ongrid")) {
+			g_filmDeblockMethod = DEBLOCK_Grid;
 		} else if (!wcscmp(argv[i], L"--logo")) {
 			g_bLogo = true;
 		} else if (!wcscmp(argv[i], L"--hdrtune")) {
@@ -4279,14 +4287,24 @@ int wmain(int argc, wchar_t* argv[])
 	}
 	RECT rc = { 0, 0, window.cx, window.cy };
 	AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
-	HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"MPC Video Renderer -- render ahead test",
-		WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 20, 20, rc.right - rc.left, rc.bottom - rc.top,
+	// --offdesktop: past the desktop's right edge, taking nobody's screen nor the keyboard, for the page
+	// (--mainpage, photographed through PrintWindow) and the rules (--greying). A film played there shows
+	// nothing: the desktop does not compose it.
+	bool bOff = false;
+	for (int i = 1; i < argc; i++) {
+		bOff = bOff || !wcscmp(argv[i], L"--offdesktop");
+	}
+	const int left = bOff ? GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 64 : 20;
+	HWND hwnd = CreateWindowExW(bOff ? WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW : 0, wc.lpszClassName, L"MPC Video Renderer -- render ahead test",
+		WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, left, 20, rc.right - rc.left, rc.bottom - rc.top,
 		nullptr, nullptr, wc.hInstance, nullptr);
 	// The first ShowWindow of a process takes the show state it was started with,
 	// hidden when a script starts it hidden, and a hidden window is never composed.
-	ShowWindow(hwnd, SW_SHOWNORMAL);
-	ShowWindow(hwnd, SW_SHOWNORMAL);
-	SetForegroundWindow(hwnd);
+	ShowWindow(hwnd, bOff ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+	ShowWindow(hwnd, bOff ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+	if (!bOff) {
+		SetForegroundWindow(hwnd);
+	}
 	Pump(300);
 	if (!IsWindowVisible(hwnd)) {
 		printf("the test window could not be shown\n");
@@ -4565,7 +4583,8 @@ int wmain(int argc, wchar_t* argv[])
 		}
 	};
 	for (int c = 0; c < configCount; c++) {
-		if (only >= 0 && c != only) {
+		// The chroma's first run is what the others are scored against: --only keeps it.
+		if (only >= 0 && c != only && !(g_bChroma && !g_bClean && c == 0)) {
 			continue;
 		}
 		const Config& config = configs[c];
@@ -4624,9 +4643,10 @@ int wmain(int argc, wchar_t* argv[])
 			// filter), it has to have run and made some: a session that never started, or pictures all
 			// EchoFG's, would otherwise pass for EchoFG. Not where nothing made pictures at all (render
 			// ahead off).
-			if (g_filmFrameGen == FRAMEGEN_Rife && who.empty()) {
+			const bool bRife = g_filmFrameGen == FRAMEGEN_Rife || g_filmFrameGen == FRAMEGEN_OccRife;
+			if (bRife && who.empty()) {
 				printf("   (no frame generation in this configuration)\n");
-			} else if (g_filmFrameGen == FRAMEGEN_Rife) {
+			} else if (bRife) {
 				double rifeMs = -1;
 				const std::wstring rife = StepLine(r.statsAll, L"RIFE", &rifeMs);
 				wprintf(L"   RIFE         : %s%s\n", rife.empty() ? L"(no line)" : rife.c_str(), rifeMs >= 0 ? std::format(L", {:.1f} ms", rifeMs).c_str() : L"");

@@ -546,7 +546,8 @@ void CDX11VideoProcessor::MeasureMotion(Tex2D_t* pInput, const CRect& rect, cons
 	// it: without the stage EchoFG took Optical Flow on the pair, and the cut test went without the
 	// global motion, 24 to 26 cuts in 40 s of the film where EchoFG alone found 12.
 	const auto EchoFGMotion = [](const CFrameMaker::Generator g) {
-		return g == CFrameMaker::Generator::EchoFG || g == CFrameMaker::Generator::OccFGv2 || g == CFrameMaker::Generator::Rife;
+		return g == CFrameMaker::Generator::EchoFG || g == CFrameMaker::Generator::OccFGv2 || g == CFrameMaker::Generator::Rife
+			|| g == CFrameMaker::Generator::OccRife;
 	};
 	const bool bEchoFG = m_bMadeGeneratorSet ? EchoFGMotion(m_FrameMaker.Wanted()) || m_FrameMaker.VfgFailed()
 		: EchoFGMotion(FgGenerator());
@@ -892,7 +893,7 @@ void CDX11VideoProcessor::ReleaseVPScale()
 //
 // As P010 when Super Resolution is asked for, since the driver only acts on 4:2:0;
 // as Y410 otherwise, and whenever the chroma was asked to be kept from the processor.
-// Measured on film frames (vp444_probe --after): the second trip costs 2.2 to 3.1 dB
+// Measured on film frames (vp444_probe --after): the second trip costs 0.6 to 2.1 dB
 // in P010, which is 4:2:0 met twice, and under half a decibel in Y410.
 //
 // The DLAA Picture cleaner before the resizing has the same second turn, on the picture the
@@ -996,7 +997,12 @@ void CDX11VideoProcessor::UpdateVPScale()
 		if (bPlanar) {
 			hr = GetShaderRgbToVideo(RGBTOVIDEO_Luma, key.bPq, w, h, scale10, &pLuma);
 			if (SUCCEEDED(hr)) {
-				hr = GetShaderRgbToVideo(RGBTOVIDEO_Chroma, key.bPq, w, h, scale10, &pChroma);
+				// Where this driver shows a chroma sample, which is not where it is told to.
+				VPChroma::Place place = VPChroma::Sited(exFmt);
+				if (VPChromaLeftAlone() || !m_VPChromaPlace.Find(m_pDevice, m_pDeviceContext, m_VendorId, fmt, exFmt, DEINT_Disable, key.bPq, place)) {
+					place = VPChroma::Sited(exFmt);
+				}
+				hr = GetShaderRgbToVideo(RGBTOVIDEO_Chroma, key.bPq, w, h, scale10, &pChroma, place.x, place.y);
 			}
 			if (SUCCEEDED(hr)) {
 				hr = m_pDevice->CreatePixelShader(pLuma->GetBufferPointer(), pLuma->GetBufferSize(), nullptr, &m_pPSRgbToLuma);

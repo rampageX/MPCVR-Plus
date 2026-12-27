@@ -55,6 +55,7 @@ CALL :Run "upscalers on film"                  "dlssnr_harness.exe --tupscale --
 CALL :Run "chroma upsamplers on film"          "dlssnr_harness.exe --tchroma --nonr"
 CALL :Run "sharpeners on film"                 "dlssnr_harness.exe --tsharpen --nonr --nomodels"
 CALL :Run "the dither before output"           "dlssnr_harness.exe --tdither --nonr"
+CALL :Run "the grain over the cleaning"        "dlssnr_harness.exe --tgrain --nonr"
 CALL :Run "the peak HDR tone mapping follows"  "dlssnr_harness.exe --ttonemap --nonr"
 REM The HDR curve: the shader against its sum, and the sum against Veyra's.
 CALL :Run "the HDR curve against its sum"      "dlssnr_harness.exe --thdrcurve --nonr"
@@ -76,6 +77,9 @@ REM same picture to the bit, its model's loading and its GPU time (where its run
 CALL :Run "the filter's VFG against the bench's" "dlssnr_harness.exe --tfgport --nonr"
 CALL :Run "video processor rebuild"            "vp_rebuild_test.exe"
 CALL :Run "the generated 4:4:4 chroma pass"    "shader444_test.exe"
+REM Where this driver puts the chroma of a 4:2:0 picture, and whether what the filter does
+REM about it still brings it back: a driver put right one day shows here.
+CALL :Run "where the processor puts the chroma"   "vp444_probe.exe --place"
 CALL :Run "playback, 10 s"                     "playback_test.exe --seconds 10"
 CALL :Run "the upscalers through the filter"   "playback_test.exe --scalers --seconds 4"
 REM The same with the picture kept in its shape, as a player shows it: a prescaler then

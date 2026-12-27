@@ -454,6 +454,7 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	m_iDeblockLevel        = config.iDeblockLevel;
 	m_bDeband              = config.bDeband;
 	m_iDebandLevel         = config.iDebandLevel;
+	m_iCleanGrain          = config.iCleanGrain;
 	m_bHideLogo            = config.bHideLogo;
 	m_iLogoMargin          = config.iLogoMargin;
 	m_iChromaScaling       = config.iChromaScaling;
@@ -850,6 +851,9 @@ void CDX11VideoProcessor::ReleaseDevice()
 	ReleaseVPScale();
 	m_D3D11VPScale.ReleaseVideoDevice();
 	m_D3D11VP.ReleaseVideoDevice();
+	m_VPChromaPlace.Release();
+	m_pPSVPChromaPlace.Release();
+	m_pVPChromaConstants.Release();
 
 	m_StatsBackground.InvalidateDeviceObjects();
 	m_Font3D.InvalidateDeviceObjects();
@@ -999,6 +1003,9 @@ UINT CDX11VideoProcessor::GetPostScaleSteps()
 		nSteps++;
 	}
 	if (m_pPSHalfOUtoInterlace) {
+		nSteps++;
+	}
+	if (GrainIsAStep()) {
 		nSteps++;
 	}
 	if (DitherIsAStep()) {
@@ -2697,6 +2704,11 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 		return hr;
 	}
 
+	// A processor that keeps its own chroma may put it beside its place: its planes are then
+	// written by us too, the chroma moved the other way.
+	UpdateVPChromaBack(params, deinterlacing, bHdrPassthrough);
+	m_bCleanVP = m_bCleanVP || m_VPChromaBack.On();
+
 	// Its input textures are written by the shaders when they hand it the chroma or the
 	// cleaned planes; the render target views on them are made again with them.
 	m_CleanTargets.clear();
@@ -2707,6 +2719,7 @@ HRESULT CDX11VideoProcessor::InitializeD3D11VP(const FmtConvParams_t& params, co
 		DLog(L"CDX11VideoProcessor::InitializeD3D11VP() : no writable input textures ({}), the planes are not cleaned", HR2Str(hr));
 		m_bCleanVP = false;
 		m_bCleanFailed = true;
+		m_VPChromaBack = {};
 		hr = m_D3D11VP.InitInputTextures(m_pDevice, false);
 	}
 	if (FAILED(hr)) {
@@ -4053,6 +4066,7 @@ void CDX11VideoProcessor::UpdatePostScaleTexures()
 			(m_SwapChainFmt == DXGI_FORMAT_R10G10B10A2_UNORM) ? IDF_PS_11_FINAL_PASS_10 : IDF_PS_11_FINAL_PASS
 		));
 	}
+	m_bGrainStep = GrainWanted() && SUCCEEDED(m_Grain.Create(m_pDevice));
 	// Sharpening takes the dither on when it is the last step before it, which the
 	// count below has to know.
 	UpdateSharpenDitherShader();
@@ -4608,7 +4622,7 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 		// subtitles first on what it reads. rRead is the part of its input a step reads:
 		// the picture where it lies, the first time, and where it was put from then on.
 		const bool bFirstStepDraws = m_pPSCorrection || m_pPSHDR10ToneMapping || HdrCurveStepCounted() || m_pPSSharpen
-			|| !m_pPostScaleShaders.empty() || (m_bFinalPass && !m_pPSHalfOUtoInterlace);
+			|| !m_pPostScaleShaders.empty() || ((m_bFinalPass || m_bGrainStep) && !m_pPSHalfOUtoInterlace);
 		const bool bDlaaStep = DlaaAfterStepCounted();
 		const bool bPlaceInFirstStep = rSrc != dstRect && rSrc.Size() == dstRect.Size() && rotation == 0 && !m_bFlip
 			&& rect == dstRect && bFirstStepDraws && !(m_bDlssNRActive && bAllowDlss && m_bDlssNRAfterUpscale)
@@ -4783,6 +4797,11 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 			}
 			hr = TextureCopyRect(*pInputTexture, pRT, rRead, rect, m_pPSHalfOUtoInterlace, m_pHalfOUtoInterlaceConstantBuffer, 0, false);
 			rRead = rect;
+		}
+
+		if (GrainIsAStep()) {
+			StepSetting();
+			hr = GrainPass(*pInputTexture, pRT, rRead, rect, srcRect, dstRect, m_iRotation);
 		}
 
 		if (DitherIsAStep()) {
@@ -5511,7 +5530,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	// decoder's texture is read in place, which only InitMediaType chooses; and Super
 	// Resolution, chosen, takes the cleaning over (Greying.h).
 	if (changeClean && m_D3D11VP.IsReady() && !m_bChromaReplacedVP) {
-		const bool bCleanVP = CleanVPWanted(m_srcParams);
+		const bool bCleanVP = CleanVPWanted(m_srcParams) || m_VPChromaBack.On();
 		if (bCleanVP != m_bCleanVP) {
 			changeVP = true;
 		}
@@ -5620,6 +5639,9 @@ void CDX11VideoProcessor::Configure(const Settings_t& config)
 	// cleaned again, so that a paused one shows the change.
 	if (changeClean || changeDeep) {
 		UpdateClean();
+		if (GrainWanted() != m_bGrainStep) {
+			UpdatePostScaleTexures();
+		}
 		if (changeDeep && bPictureHeld && m_bChromaReplacedVP) {
 			// The processor's input went from AYUV to Y410 or back, and nothing in the one
 			// could be handed to the other: the picture is written there from its planes.

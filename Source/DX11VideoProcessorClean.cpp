@@ -137,6 +137,56 @@ std::wstring CDX11VideoProcessor::LogoFilm() const
 	return m_pFilter ? m_pFilter->m_strFilm : std::wstring();
 }
 
+// MPCVR_VP_CHROMA_PLACE=0 leaves the driver to put the chroma where it does, to compare.
+bool CDX11VideoProcessor::VPChromaLeftAlone() const
+{
+	wchar_t value[8] = {};
+	return m_VendorId != PCIV_NVIDIA
+		|| (GetEnvironmentVariableW(L"MPCVR_VP_CHROMA_PLACE", value, (DWORD)std::size(value)) == 1 && value[0] == L'0');
+}
+
+// Whether the chroma this processor converts itself has to be moved for it, and by how much: asked of
+// the driver for this kind of picture (VPChromaPlace.h). NVIDIA's alone, the only one seen to put it
+// beside its place, and progressive pictures, whose rows belong together.
+void CDX11VideoProcessor::UpdateVPChromaBack(const FmtConvParams_t& params, const int deinterlacing, const bool bHdrPassthrough)
+{
+	m_VPChromaBack = {};
+	if (VPChromaLeftAlone() || m_bChromaReplacedVP || m_bCleanFailed || InterlacedForReal()
+			|| !CleanFormatOk(params) || !CleanPlaneTargetsOk(params.VP11Format)) {
+		return;
+	}
+	HRESULT hr = S_OK;
+	if (!m_pPSVPChromaPlace) {
+		LPVOID data = nullptr;
+		DWORD size = 0;
+		hr = GetDataFromResource(data, size, IDF_PS_11_VP_CHROMA_PLACE);
+		if (SUCCEEDED(hr)) {
+			hr = m_pDevice->CreatePixelShader(data, size, nullptr, &m_pPSVPChromaPlace);
+		}
+	}
+	if (SUCCEEDED(hr) && !m_pVPChromaConstants) {
+		const D3D11_BUFFER_DESC desc = { sizeof(VPChroma::Constants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE };
+		hr = m_pDevice->CreateBuffer(&desc, nullptr, &m_pVPChromaConstants);
+	}
+	if (SUCCEEDED(hr)) {
+		m_VPChromaBack = m_VPChromaPlace.Back(m_pDevice, m_pDeviceContext, m_VendorId, params.VP11Format, m_srcExFmt, deinterlacing, bHdrPassthrough);
+	}
+	DLogIf(FAILED(hr), L"CDX11VideoProcessor::UpdateVPChromaBack() failed with error {}", HR2Str(hr));
+}
+
+// The shader's constants for a plane of the processor's input: what it keeps of each sample, and the shift.
+bool CDX11VideoProcessor::SetVPPlane(const VPChroma::Shift shift, const UINT width, const UINT height)
+{
+	D3D11_MAPPED_SUBRESOURCE mr = {};
+	if (FAILED(m_pDeviceContext->Map(m_pVPChromaConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) {
+		return false;
+	}
+	const VPChroma::Constants c = VPChroma::ConstantsFor(shift, width, height, VPPlaneStep());
+	memcpy(mr.pData, &c, sizeof(c));
+	m_pDeviceContext->Unmap(m_pVPChromaConstants, 0);
+	return true;
+}
+
 HRESULT CDX11VideoProcessor::UpdateCleanShaders()
 {
 	if (!m_pDevice) {
@@ -199,7 +249,10 @@ void CDX11VideoProcessor::ReleaseClean(const bool bShaders)
 		m_NetDeblock.Release();
 	}
 	m_Logo.Release(bShaders);
+	m_Grain.Nothing();
 	if (bShaders) {
+		m_Grain.Release();
+		m_bGrainStep = false;
 		for (int c = 0; c < 2; c++) {
 			m_pCSDeblock[0][c].Release();
 			m_pCSDeblock[1][c].Release();
@@ -218,6 +271,7 @@ void CDX11VideoProcessor::UpdateClean()
 	ReleaseClean(false);
 	if (!m_D3D11VP.IsReady()) {
 		m_bCleanVP = false;   // the shaders took the picture after all
+		m_VPChromaBack = {};
 	}
 	const bool bPlanes = CleanFormatOk(m_srcParams) && !InterlacedForReal();
 	const bool bFilters = (m_iDeblock != DEBLOCK_Off || m_bDeband) && CleaningAllowed() && bPlanes;
@@ -240,7 +294,7 @@ void CDX11VideoProcessor::UpdateClean()
 		m_Logo.Stop();
 	}
 	if (!m_bCleanActive) {
-		m_bCleanVP = false;
+		m_bCleanVP = m_bCleanVP && m_VPChromaBack.On();
 	}
 	UpdateCleanStatus();
 }
@@ -288,6 +342,10 @@ void CDX11VideoProcessor::UpdateCleanStatus()
 		what += std::format(L"{}deband {}", what.empty() ? L"" : L", ", m_iDebandLevel);
 	}
 
+	if (m_iCleanGrain && m_bCleanFilters) {
+		what += std::format(L", grain {}", m_iCleanGrain);
+	}
+
 	if (m_bCleanFilters) {
 		m_strCleanStatus = what + (m_bCleanVP ? L", back into the processor's planes" : L", on the planes");
 		return;
@@ -295,7 +353,9 @@ void CDX11VideoProcessor::UpdateCleanStatus()
 	m_strCleanStatus = what + L": " + (CleaningAllowed() ? PlanesWhyNot() : L"left to RTX Video Super Resolution");
 }
 
-// What the measure of the codec's grid says of the film, for the statistics.
+// What the measure of the codec's grid says of the film, for the statistics: a line of its own, there as long
+// as the measure is made. It changes from picture to picture, and after the step's own text it took that to a
+// second line and back, and all the lines under it with it.
 std::wstring CDX11VideoProcessor::GridText()
 {
 	if (!m_bCleanFilters || !DeblocksOnGrid()) {
@@ -303,12 +363,12 @@ std::wstring CDX11VideoProcessor::GridText()
 	}
 	m_bGridRead = m_GridDeblock.Read(m_pDeviceContext, m_GridReading) || m_bGridRead;
 	if (!m_bGridRead) {
-		return {};
+		return L"not measured yet";
 	}
 	if (m_GridReading.limit <= 0) {
-		return m_bCleanByNet ? L" (no block grid)" : L" (no block grid: left as it is)";
+		return m_bCleanByNet ? L"none" : L"none, picture left as it is";
 	}
-	return std::format(L" (grid x{:.2f}, {:.1f} levels)", m_GridReading.ratio, m_GridReading.limit);
+	return std::format(L"steps x{:.2f}, moved by {:.1f} levels", m_GridReading.ratio, m_GridReading.limit);
 }
 
 // One plane of the source as the cleaning reads it, and its size.
@@ -381,6 +441,7 @@ HRESULT CDX11VideoProcessor::CleanTargets(CleanPlane* set)
 void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPicture)
 {
 	m_iCleanResult = 0;
+	m_Grain.Nothing();
 	if (!m_bCleanActive) {
 		return;
 	}
@@ -400,6 +461,7 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Logo);
 	}
 
+	ID3D11ShaderResourceView* const pDecodedLuma = in[0];
 	const bool bDeblock = m_bCleanFilters && m_iDeblock != DEBLOCK_Off;
 	const bool bDeband = m_bCleanFilters && m_bDeband;
 	CComPtr<ID3D11ComputeShader>* const deblock = m_pCSDeblock[m_iDeblock == DEBLOCK_SPP ? 1 : 0];
@@ -416,11 +478,8 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 	const float black = bLimited ? (bDeep ? 64.0f / 1023.0f : 16.0f / 255.0f) : 0.0f;
 	const float middle = bDeep ? 512.0f / 1023.0f : 128.0f / 255.0f;
 	// The step the processor's input keeps: NV12 eight bits, P010 ten in the top of 16.
-	float step = 0.0f;
-	if (m_bCleanVP) {
-		step = (m_VPInputFmt == DXGI_FORMAT_NV12) ? 1.0f / 255.0f
-			: (m_VPInputFmt == DXGI_FORMAT_P010) ? 64.0f / 65535.0f : 0.0f;
-	}
+	// Where the chroma is moved for the processor as it is written back, it is rounded there, once.
+	const float step = m_bCleanVP && !m_VPChromaBack.On() ? VPPlaneStep() : 0.0f;
 
 	const int count = CleanPlaneCount();
 
@@ -495,6 +554,14 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Deband);
 		m_iCleanResult = 2;
 	}
+	if (m_bGrainStep && (bDeblock || bDeband)) {
+		m_DlssStageTimes.Begin(m_pDeviceContext, CGpuStageTimes::Grain);
+		const bool bTurned = m_iRotation == 90 || m_iRotation == 270;
+		const int across = bTurned ? m_videoRect.Height() : m_videoRect.Width();
+		m_Grain.Measure(m_pDeviceContext, pDecodedLuma, SrcPlane(0), m_TexSrcVideo.desc.Width, m_TexSrcVideo.desc.Height,
+			Clean::kGrain[Clean::LevelIndex(m_iCleanGrain)], m_srcRect.Width() > 0 ? (float)across / m_srcRect.Width() : 1.0f);
+		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Grain);
+	}
 	m_pDeviceContext->CSSetShader(nullptr, nullptr, 0);
 }
 
@@ -503,6 +570,7 @@ void CDX11VideoProcessor::CleanRun(const REFERENCE_TIME rt, const bool newPictur
 void CDX11VideoProcessor::CleanPass(IMediaSample* pSample)
 {
 	m_iCleanResult = 0;
+	m_Grain.Nothing();
 	if (!m_bCleanActive || m_SampleFormat != D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) {
 		return;
 	}
@@ -519,16 +587,75 @@ void CDX11VideoProcessor::CleanPass(IMediaSample* pSample)
 	CleanRun(rtStart, true);
 }
 
+// Whether the grain is laid: asked for, on a film something is cleaned on, for a screen and not a file.
+bool CDX11VideoProcessor::GrainWanted() const
+{
+	return m_iCleanGrain > 0 && m_bCleanFilters && !m_bSnapshot
+		&& (m_SwapChainFmt == DXGI_FORMAT_B8G8R8A8_UNORM || m_SwapChainFmt == DXGI_FORMAT_R10G10B10A2_UNORM);
+}
+
+// The last step of the picture where there is a grain: it is laid at the size the picture is shown at,
+// after what enlarges and sharpens it, and the dither goes on in the same pass.
+HRESULT CDX11VideoProcessor::GrainPass(const Tex2D_t& input, ID3D11Texture2D* pRT, const CRect& rRead, const CRect& rect,
+	const CRect& srcRect, const CRect& dstRect, const int rotation)
+{
+	CCleanGrain::Draw draw;
+	draw.src = srcRect;
+	draw.dst = dstRect;
+	draw.rotation = rotation;
+	draw.bFlip = m_bFlip;
+	draw.seed = m_uCleanSeed;
+	draw.bPQ = HdrOutput();
+	draw.b10 = m_SwapChainFmt == DXGI_FORMAT_R10G10B10A2_UNORM;
+	if (m_bFinalPass) {
+		draw.pDither = m_TexDither.pShaderResource;
+		NextDitherOffset(draw.cellX, draw.cellY);
+		draw.cellX *= 32;   // in cells of the matrix
+		draw.cellY *= 32;
+		m_bDitherUsed = true;
+	}
+	ID3D11Buffer* pConstants = nullptr;
+	ID3D11PixelShader* const pShader = m_Grain.Begin(m_pDeviceContext, draw, &pConstants);
+	const HRESULT hr = TextureCopyRect(input, pRT, rRead, rect, pShader ? pShader : m_pPS_Simple.p, pConstants, 0, false);
+	m_Grain.End(m_pDeviceContext);
+	return hr;
+}
+
+// What the processor's input keeps of a sample at sixteen bits.
+float CDX11VideoProcessor::VPPlaneStep() const
+{
+	return (m_VPInputFmt == DXGI_FORMAT_NV12) ? 1.0f / 255.0f
+		: (m_VPInputFmt == DXGI_FORMAT_P010) ? 64.0f / 65535.0f : 0.0f;
+}
+
 // The cleaned planes into the processor's next input, a plane at a time, each through
-// a render target view of its own; the picture as it came when it was not cleaned.
+// a render target view of its own; the picture as it came when it was not cleaned. The
+// chroma, cleaned or not, moved against where the driver puts it (UpdateVPChromaBack).
 HRESULT CDX11VideoProcessor::CleanToVPInput(ID3D11Texture2D* pInput)
 {
 	if (!pInput) {
 		return E_POINTER;
 	}
+	const bool bPlace = m_VPChromaBack.On() && m_SampleFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+	if (bPlace) {
+		m_DlssStageTimes.Begin(m_pDeviceContext, CGpuStageTimes::Prepass);
+	}
+	const HRESULT hr = WriteVPInput(pInput, bPlace);
+	if (bPlace) {
+		m_DlssStageTimes.End(m_pDeviceContext, CGpuStageTimes::Prepass);
+	}
+	return hr;
+}
+
+// The write itself, timed by the one above when the chroma is moved: the picture's copy included, which
+// is most of it.
+HRESULT CDX11VideoProcessor::WriteVPInput(ID3D11Texture2D* pInput, const bool bPlace)
+{
 	if (!m_iCleanResult) {
 		m_pDeviceContext->CopyResource(pInput, m_TexSrcVideo.pTexture);
-		return S_OK;
+		if (!bPlace) {
+			return S_OK;
+		}
 	}
 
 	auto targets = std::find_if(m_CleanTargets.begin(), m_CleanTargets.end(),
@@ -550,6 +677,7 @@ HRESULT CDX11VideoProcessor::CleanToVPInput(ID3D11Texture2D* pInput)
 			// place, from the next media type on, and the statistics say why.
 			DLog(L"CDX11VideoProcessor::CleanToVPInput() : no render target on a plane ({})", HR2Str(hr));
 			m_bCleanFailed = true;
+			m_VPChromaBack = {};
 			m_pDeviceContext->CopyResource(pInput, m_TexSrcVideo.pTexture);
 			UpdateCleanStatus();
 			return hr;
@@ -558,19 +686,21 @@ HRESULT CDX11VideoProcessor::CleanToVPInput(ID3D11Texture2D* pInput)
 		targets = m_CleanTargets.end() - 1;
 	}
 
-	const CleanPlane* set = (m_iCleanResult == 2) ? m_CleanB : m_CleanA;
 	ID3D11RenderTargetView* views[2] = { targets->pLuma, targets->pChroma };
-	for (int i = 0; i < 2; i++) {
-		const Tex2D_t& tex = (m_iCleanResult == 3) ? m_Logo.PlaneTex(i) : set[i].tex;
-		const UINT w = tex.desc.Width, h = tex.desc.Height;
+	for (int i = m_iCleanResult ? 0 : 1; i < 2; i++) {
+		UINT w, h;
+		int channels;
+		CleanPlaneInfo(i, w, h, channels);
 		const CRect rect(0, 0, w, h);
 		HRESULT hr = FillVertexBuffer(m_pDeviceContext, m_pVertexBuffer, w, h, rect, 0, false);
 		if (FAILED(hr)) {
 			return hr;
 		}
+		const bool bOurs = bPlace && SetVPPlane(i ? m_VPChromaBack : VPChroma::Shift(), w, h);
 		D3D11_VIEWPORT viewport = { 0, 0, (FLOAT)w, (FLOAT)h, 0, 1 };
-		TextureBlt11(m_pDeviceContext, views[i], viewport, m_pVSimpleInputLayout, m_pVS_Simple, m_pPS_Simple,
-			tex.pShaderResource, m_pSamplerPoint, nullptr, m_pVertexBuffer);
+		TextureBlt11(m_pDeviceContext, views[i], viewport, m_pVSimpleInputLayout, m_pVS_Simple,
+			bOurs ? m_pPSVPChromaPlace : m_pPS_Simple,
+			SrcPlane(i), m_pSamplerPoint, bOurs ? m_pVPChromaConstants.p : nullptr, m_pVertexBuffer);
 	}
 	// The processor reads what was just drawn into.
 	m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
@@ -644,11 +774,12 @@ bool CDX11VideoProcessor::ConfigureClean(const Settings_t& config)
 {
 	if (config.iDeblock != m_iDeblock || config.iDeblockLevel != m_iDeblockLevel
 			|| config.bDeband != m_bDeband || config.iDebandLevel != m_iDebandLevel
-			|| config.bHideLogo != m_bHideLogo || config.iLogoMargin != m_iLogoMargin) {
+			|| config.iCleanGrain != m_iCleanGrain || config.bHideLogo != m_bHideLogo || config.iLogoMargin != m_iLogoMargin) {
 		m_iDeblock      = config.iDeblock;
 		m_iDeblockLevel = config.iDeblockLevel;
 		m_bDeband       = config.bDeband;
 		m_iDebandLevel  = config.iDebandLevel;
+		m_iCleanGrain   = config.iCleanGrain;
 		m_bHideLogo     = config.bHideLogo;
 		m_iLogoMargin   = config.iLogoMargin;
 		return true;

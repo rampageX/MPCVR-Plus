@@ -75,6 +75,10 @@ fxc /nologo /O2 /T cs_5_0 /Fo cs_grid_measure2.cso "%SH%\cs_deblock_grid.hlsl" /
 fxc /nologo /O2 /T cs_5_0 /Fo cs_grid_decide.cso "%SH%\cs_deblock_grid.hlsl" /DPASS=1 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_grid_filter1.cso "%SH%\cs_deblock_grid.hlsl" /DPASS=2 /DCHANNELS=1 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_grid_filter2.cso "%SH%\cs_deblock_grid.hlsl" /DPASS=2 /DCHANNELS=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_grain_sums.cso "%SH%\cs_grain_dose.hlsl" /DPASS=0 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_grain_dose.cso "%SH%\cs_grain_dose.hlsl" /DPASS=1 >NUL || EXIT /B 1
+fxc /nologo /O2 /T ps_5_0 /Fo ps_grain.cso "%SH%\ps_grain.hlsl" /DQUANTIZATION=255 >NUL || EXIT /B 1
+fxc /nologo /O2 /T ps_5_0 /Fo ps_grain_10.cso "%SH%\ps_grain.hlsl" /DQUANTIZATION=1023 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_means2.cso "%SH%\cs_deblock_net.hlsl" /DPASS=0 /DPLANES=2 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_means3.cso "%SH%\cs_deblock_net.hlsl" /DPASS=0 /DPLANES=3 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_halve.cso "%SH%\cs_deblock_net.hlsl" /DPASS=1 /DPLANES=2 >NUL || EXIT /B 1
@@ -86,12 +90,22 @@ fxc /nologo /O2 /T cs_5_0 /Fo cs_net_up.cso "%SH%\cs_deblock_net.hlsl" /DPASS=5 
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_join.cso "%SH%\cs_deblock_net.hlsl" /DPASS=6 /DPLANES=2 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_last2.cso "%SH%\cs_deblock_net.hlsl" /DPASS=7 /DPLANES=2 >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_net_last3.cso "%SH%\cs_deblock_net.hlsl" /DPASS=7 /DPLANES=3 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_deep.cso "%SH%\cs_deblock_net.hlsl" /DPASS=8 /DPLANES=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_rise.cso "%SH%\cs_deblock_net.hlsl" /DPASS=9 /DPLANES=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_lines.cso "%SH%\cs_deblock_net.hlsl" /DPASS=11 /DPLANES=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_bends.cso "%SH%\cs_deblock_net.hlsl" /DPASS=12 /DPLANES=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_store2.cso "%SH%\cs_deblock_net.hlsl" /DPASS=10 /DPLANES=2 >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_net_store3.cso "%SH%\cs_deblock_net.hlsl" /DPASS=10 /DPLANES=3 >NUL || EXIT /B 1
 FOR %%p IN (0 1 2 3 4 5) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_flow%%p.cso "%SH%\cs_echo_flow.hlsl" /DPASS=%%p >NUL || EXIT /B 1
 FOR %%e IN (Luma TileMode Decide Apply) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_fix_%%e.cso "%SH%\cs_echo_flowfix.hlsl" /E %%e >NUL || EXIT /B 1
 fxc /nologo /O2 /T ps_4_0 /Fo ps_motion_view.cso "%SH%\ps_motion_view.hlsl" >NUL || EXIT /B 1
 FOR %%e IN (Clear Err0 Box5 ErrA Splat Hyp1 Hyp2 Holes Synth GrainStat MakeView) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_synth_%%e.cso "%SH%\cs_echo_synth.hlsl" /E %%e >NUL || EXIT /B 1
 FOR %%e IN (Half Field Refine Median FromA Own Keep Judge Weigh Draw Grain) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_judge_%%e.cso "%SH%\cs_echo_judge.hlsl" /E %%e >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_judge_features.cso echo_judge\features.hlsl /E Features >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_judge_featuresL.cso echo_judge\features.hlsl /E Features /DLEARNED >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_judge_JudgeL.cso "%SH%\cs_echo_judge.hlsl" /E Judge /DLEARNED >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_echo_judge_WeighL.cso "%SH%\cs_echo_judge.hlsl" /E Weigh /DLEARNED >NUL || EXIT /B 1
+fxc /nologo /O2 /T cs_5_0 /Fo cs_rife_motion.cso "%SH%\..\d3d12\cs_rife_unpack.hlsl" /DMOTION >NUL || EXIT /B 1
 FOR %%e IN (Luma Refine Fill Down VecDown Up Merge) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_motion_edge_%%e.cso "%SH%\cs_motion_edge.hlsl" /E %%e >NUL || EXIT /B 1
 fxc /nologo /O2 /T cs_5_0 /Fo cs_occ_synth.cso "%SH%\cs_occ_synth.hlsl" /E OccSynth >NUL || EXIT /B 1
 FOR %%e IN (pack unpack) DO fxc /nologo /O2 /T cs_5_0 /Fo cs_rife_%%e.cso "%SH%\..\d3d12\cs_rife_%%e.hlsl" >NUL || EXIT /B 1
@@ -129,7 +143,7 @@ cl /nologo /EHsc /std:c++20 /O2 /MT /DNOMINMAX /DWINVER=0x0601 /D_WIN32_WINNT=0x
    "%SRC%\DLSS\DlssNR.cpp" "%SRC%\DLSS\DlssOpticalFlow.cpp" "%SRC%\DLSS\DlssStabilizer.cpp" "%SRC%\Motion\MotionStage.cpp" ^
    "%SRC%\DLSS\DlssSR.cpp" "%SRC%\DLSS\DlssCompose.cpp" "%SRC%\Upscale\MpvShader.cpp" ^
    "%SRC%\DX11Helper.cpp" "%SRC%\Utils\Util.cpp" "%SRC%\Logo\LogoAnalysis.cpp" ^
-   "%SRC%\Times.cpp" "%SRC%\DLSS\DlssTiming.cpp" "%SRC%\Cadence\SceneCut.cpp" "%SRC%\Clean\Deblock.cpp" "%SRC%\FrameGen\echo\EchoFlow.cpp" ^
+   "%SRC%\Times.cpp" "%SRC%\DLSS\DlssTiming.cpp" "%SRC%\Cadence\SceneCut.cpp" "%SRC%\Clean\Deblock.cpp" "%SRC%\Clean\Grain.cpp" "%SRC%\FrameGen\echo\EchoFlow.cpp" ^
    "%SRC%\FrameGen\echo\EchoSynth11.cpp" "%SRC%\FrameGen\FrameMaker.cpp" "%SRC%\FrameGen\ScreenRate.cpp" "%SRC%\FrameGen\vfg\VfgGenerator.cpp" ^
    "%SRC%\FrameGen\rife\RifeGenerator.cpp" ^
    "%SRC%\FrameGen\EdgeAegis.cpp" ^
@@ -148,7 +162,7 @@ cl /nologo /EHsc /std:c++20 /O2 /MT /wd4838 /DNOMINMAX /DWINVER=0x0601 /D_WIN32_
 ECHO Building the video processor probe (what it does with 4:2:0 and with 4:4:4)...
 cl /nologo /EHsc /std:c++20 /O2 /MT /wd4838 /DNOMINMAX /DWINVER=0x0601 /D_WIN32_WINNT=0x0601 ^
    /DUNICODE /D_UNICODE /I"%INC%" /I"%SRC%" vp444_probe.cpp shader444_guids.cpp ^
-   "%SRC%\D3D11VP.cpp" "%SRC%\DX11Helper.cpp" ^
+   "%SRC%\D3D11VP.cpp" "%SRC%\DX11Helper.cpp" "%SRC%\VPChromaPlace.cpp" ^
    "%SRC%\Shaders.cpp" "%SRC%\Helper.cpp" "%SRC%\csputils.cpp" ^
    "%SRC%\Utils\Util.cpp" "%SRC%\Utils\CPUInfo.cpp" ^
    /Fe:vp444_probe.exe /link strmiids.lib windowscodecs.lib mfuuid.lib || EXIT /B 1

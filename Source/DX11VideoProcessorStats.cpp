@@ -159,7 +159,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		Step(L"Logo", m_bLogoActive ? m_Logo.Status() : m_strLogoWhyNot, bWorks ? Ms(CGpuStageTimes::Logo) : -1.0);
 	}
 	if (m_iDeblock != DEBLOCK_Off || m_bDeband) {
-		Step(L"Artifacts", m_strCleanStatus + GridText(), Sum(Ms(CGpuStageTimes::Deblock), Ms(CGpuStageTimes::Deband)));
+		Step(L"Artifacts", m_strCleanStatus, Sum(Sum(Ms(CGpuStageTimes::Deblock), Ms(CGpuStageTimes::Deband)), Ms(CGpuStageTimes::Grain)));
+		if (const std::wstring grid = GridText(); !grid.empty()) {
+			SubStep(L"block grid", grid, -1);
+		}
 	}
 
 	// The chroma rebuilt by the shaders and handed to the processor in 4:4:4, as the
@@ -183,10 +186,12 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	if (m_D3D11VP.IsReady()) {
 		std::wstring text = std::format(L"D3D11 VP to {}", DXGIFormatToString(m_D3D11OutputFmt));
 		if (bSubsampled && !m_bChromaReplacedVP) {
+			// Re-sited: converted by the processor, from planes moved against where its driver
+			// puts them (VPChromaPlace.h).
 			// Asked for and not done: interlaced pictures have come, and this driver
 			// deinterlaces NV12 alone (ChromaToShaders); or the pass written for this
 			// source and method did not compile; or a format it does not take.
-			text += !m_bVPReplaceChroma ? L", converts chroma"
+			text += !m_bVPReplaceChroma ? (m_VPChromaBack.On() ? L", chroma re-sited" : L", converts chroma")
 				: InterlacedForReal() ? L", converts chroma (interlaced pictures)"
 				: m_bChromaPassFailed ? L", converts chroma (its 4:4:4 pass did not compile)"
 				: L", converts chroma (not replaced in this format)";
@@ -197,7 +202,8 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		if (m_bVPPreEnlarged) {
 			text += std::format(L", to {}x{} for RTX Video HDR", m_TexConvertOutput.desc.Width, m_TexConvertOutput.desc.Height);
 		}
-		Step(L"Processor", text, Ms(CGpuStageTimes::VP));
+		// The chroma moved for it as the sample was copied is part of its work: no step of its own.
+		Step(L"Processor", text, m_VPChromaBack.On() ? Sum(Ms(CGpuStageTimes::VP), Ms(CGpuStageTimes::Prepass)) : Ms(CGpuStageTimes::VP));
 	} else if (m_PSConvColorData.bEnable) {
 		std::wstring text = L"shaders";
 		if (bSubsampled) {
@@ -460,6 +466,9 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		if (m_pPostScaleShaders.size()) {
 			Add(std::format(L"shaders[{}]", m_pPostScaleShaders.size()));
 		}
+		if (GrainIsAStep()) {
+			Add(std::format(L"grain {}", m_iCleanGrain));
+		}
 		if (m_bDitherUsed) {
 			Add(m_bDitherWithResize ? L"dither, put on by the scaling" : L"dither");
 		}
@@ -513,11 +522,11 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	// is the picture alone: the motion measured on the pair for it is on the Motion step.
 	if (const int every = FgEvery(); every > 0) {
 		std::wstring who;
-		const bool bRife = m_FrameMaker.Wanted() == CFrameMaker::Generator::Rife;
+		const bool bRife = m_FrameMaker.WantsRife();
 		if (m_FrameMaker.Wanted() == CFrameMaker::Generator::Vfg && m_FrameMaker.VfgReady()) {
 			who = L"NVIDIA VFG, " + m_FrameMaker.VfgStatus();
 		} else if (bRife && m_FrameMaker.RifeReady()) {
-			who = L"RIFE, else EchoFG";
+			who = m_FrameMaker.RifeIsMotion() ? std::format(L"{} + RIFE", m_FrameMaker.OwnName()) : std::wstring(L"RIFE, else EchoFG");
 		} else {
 			who = m_FrameMaker.OwnName();
 			if (m_FrameMaker.SteppedOffOcc()) {
@@ -547,8 +556,9 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		// their refresh came, and those it could not have made in time, which were not asked of it.
 		if (bRife && m_FrameMaker.RifeReady()) {
 			const uint64_t frames = m_FrameMaker.RifeFrames(), asked = m_FrameMaker.RifeAsked(), taken = m_FrameMaker.RifeTaken();
-			Line(L"    RIFE", std::format(L"{}; {} of {} in time, {} late, {} no time: EchoFG's", m_FrameMaker.RifeStatus(),
-				taken, frames, asked > taken ? asked - taken : 0, frames > asked ? frames - asked : 0), m_FrameMaker.RifeMs(), false);
+			Line(L"    RIFE", std::format(L"{}; {} of {} in time, {} late, {} no time: {}", m_FrameMaker.RifeStatus(),
+				taken, frames, asked > taken ? asked - taken : 0, frames > asked ? frames - asked : 0,
+				m_FrameMaker.RifeIsMotion() ? L"without it" : L"EchoFG's"), m_FrameMaker.RifeMs(), false);
 		}
 		// The player's own display mode, which the target took the place of.
 		if (screen.askedHz > 0) {

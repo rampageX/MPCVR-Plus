@@ -137,6 +137,11 @@ static std::wstring PercentText(int value)
 	return std::format(L"{} %", value);
 }
 
+static std::wstring GrainText(int value)
+{
+	return value ? std::to_wstring(value) : L"Off";
+}
+
 static std::wstring PixelsText(int value)
 {
 	return std::format(L"{} px", value);
@@ -253,6 +258,7 @@ static constexpr Slider g_sliders[] = {
 	{ IDC_SHARPEN_LEVEL,     IDC_SHARPEN_LEVEL_TEXT,     INT_FIELD(iSharpenLevel),         1, SHARPEN_LEVEL_MIN, SHARPEN_LEVEL_MAX, 1, 1, NumberText, false, false },
 	{ IDC_DEBLOCK_LEVEL,     IDC_DEBLOCK_LEVEL_TEXT,     INT_FIELD(iDeblockLevel),         1, CLEAN_LEVEL_MIN, CLEAN_LEVEL_MAX, 1, 1, NumberText, false, false },
 	{ IDC_DEBAND_LEVEL,      IDC_DEBAND_LEVEL_TEXT,      INT_FIELD(iDebandLevel),          1, CLEAN_LEVEL_MIN, CLEAN_LEVEL_MAX, 1, 1, NumberText, false, false },
+	{ IDC_CLEAN_GRAIN,       IDC_CLEAN_GRAIN_TEXT,       INT_FIELD(iCleanGrain),           1, 0, CLEAN_LEVEL_MAX, 3, 1, GrainText, false, false },
 	{ IDC_LOGO_MARGIN,       IDC_LOGO_MARGIN_TEXT,       INT_FIELD(iLogoMargin),           1, LOGO_MARGIN_MIN, LOGO_MARGIN_MAX, 1, 1, PixelsText, false, false },
 	{ IDC_SLIDER1,           0,                          INT_FIELD(iHdrOsdBrightness),     1, 0, 2, 1, 0, nullptr, false, false },
 	{ IDC_SLIDER2,           IDC_EDIT1,                  INT_FIELD(iSDRDisplayNits),       SDR_NITS_STEP, SDR_NITS_MIN, SDR_NITS_MAX, SDR_NITS_DEF, 5, NumberText, true, false },
@@ -292,7 +298,15 @@ static HWND CreateHintWindow(HWND parent, int timePop)
 	SendMessageW(hhint, TTM_SETDELAYTIME, TTDT_AUTOPOP, MAKELONG(timePop, 0));
 	SendMessageW(hhint, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELONG(70, 0));
 	SendMessageW(hhint, TTM_SETDELAYTIME, TTDT_RESHOW, MAKELONG(7, 0));
-	SendMessageW(hhint, TTM_SETMAXTIPWIDTH, 0, 470);
+
+	// 470 pixels at 100 %. The text grows with the screen's scaling, and a width that does not makes a column
+	// of three or four words of every hint on a television at 225 %.
+	int dpi = 96;
+	if (HDC hdc = ::GetDC(parent)) {
+		dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+		::ReleaseDC(parent, hdc);
+	}
+	SendMessageW(hhint, TTM_SETMAXTIPWIDTH, 0, MulDiv(470, dpi, 96));
 	return hhint;
 }
 
@@ -485,6 +499,11 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 	{ IDC_DEBAND_LEVEL,
 		L"Strength from 1 to 5. Raise it until the bands are gone; too high flattens soft "
 		"shading." },
+	{ IDC_CLEAN_GRAIN,
+		L"Deblocking and Debanding can leave a wall or a face too smooth, like plastic. This adds a fine "
+		"film grain there, and nowhere else: where they changed nothing, no grain is added.\n"
+		"1 to 5: from barely visible to strong. 3 looks about like RTX Video Super Resolution.\n"
+		"Does nothing with both off. Very light. Off by default." },
 	{ IDC_DLAA_AFTER,
 		L"NVIDIA DLSS in its DLAA mode cleans the picture without resizing it: grain, compression "
 		"noise and jagged edges, steadied from one picture to the next by the motion.\n"
@@ -763,18 +782,18 @@ static const struct { int id; const wchar_t* text; } g_hints[] = {
 		"OccFGv2 takes over, then EchoFG; a frame not ready in time leaves the plain hiccup. Direct3D "
 		"feature level 11_1." },
 	{ IDC_FRAMEGEN,
-		L"Every refresh shows the film at its own moment, a picture made between the two drawn around "
-		"it: 24 fps on a 60Hz screen moves evenly, without the 3:2 judder.\n"
-		"Auto: NVIDIA VFG where it runs (RTX 40 and later, its runtime installed), OccFGv2 elsewhere. "
-		"NVIDIA VFG: the same, but nothing where VFG cannot run. OccFGv2: less "
-		"of a trail behind what moves than EchoFG, for 2.9 ms a picture against 0.5 at 1080p on an "
-		"RTX 4060. EchoFG: the lightest. Both on any card "
-		"with Direct3D feature level 11_1. Too slow for the GPU, VFG gives way to OccFGv2, and OccFGv2 "
-		"to EchoFG. RIFE: the RIFE network, for GPUs well above an RTX "
-		"4060, its own download (a folder RIFE beside the 64-bit filter), on NVIDIA's TensorRT for "
-		"RTX where it is in that folder, else on DirectML; each picture it has not made in time is "
-		"EchoFG's.\n"
-		"Each picture is asked for a frame earlier. Needs Direct3D 11 and render ahead." },
+		L"Smoother motion: adds pictures between the film's own, so that every refresh of the screen has "
+		"one.\n"
+		"\n"
+		"Auto: NVIDIA VFG where it runs, else OccFGv2.\n"
+		"NVIDIA VFG: RTX 40 and later. Quality 4/5. 1080p 5.3 ms, 4K 5.7 ms.\n"
+		"OccFGv2: any card, few trails. Quality 4/5. 1080p 2.9 ms, 4K 4.9 ms.\n"
+		"OccFGv2 + RIFE: the best. Quality 5/5. 1080p 14.6 ms, 4K 17.4 ms.\n"
+		"EchoFG: any card, the lightest. Quality 3/5. 1080p 0.5 ms, 4K 2.3 ms.\n"
+		"RIFE: very strong cards only. Quality 4/5. 1080p 47 ms, 4K 48 ms.\n"
+		"\n"
+		"Times: GPU time a picture on an RTX 4060. One too slow for the card gives way to a lighter "
+		"one. VFG and RIFE are downloads of their own. Needs Direct3D 11.1 and Render ahead." },
 	{ IDC_FRAMEGEN_VFG,
 		L"NVIDIA VFG's model, for the frame generation and the hiccups' interpolated frame "
 		"(Presentation tab). On an RTX 4060 at 1080p: low 1.1 ms a picture, medium 4.4, high 31.6, "
@@ -1049,6 +1068,7 @@ void CVRSettingsPPage::FillCombos()
 	Combo_AddData(Item(IDC_FRAMEGEN), L"Auto (VFG, else OccFGv2)", FRAMEGEN_Auto);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"NVIDIA VFG",              FRAMEGEN_Vfg);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"OccFGv2",                 FRAMEGEN_OccFGv2);
+	Combo_AddData(Item(IDC_FRAMEGEN), L"OccFGv2 + RIFE",          FRAMEGEN_OccRife);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"EchoFG",                  FRAMEGEN_EchoFG);
 	Combo_AddData(Item(IDC_FRAMEGEN), L"RIFE (EchoFG when late)", FRAMEGEN_Rife);
 	Combo_AddData(Item(IDC_FRAMEGEN_VFG), L"Low",                  FRAMEGEN_VFG_Low);
@@ -1280,6 +1300,9 @@ void CVRSettingsPPage::EnableControls()
 	}
 	for (const int id : { IDC_DEBAND_LEVEL, IDC_DEBAND_LEVEL_TEXT }) {
 		Enable(id, bDebandLevel);
+	}
+	for (const int id : { IDC_STATIC_CLEAN_GRAIN, IDC_CLEAN_GRAIN, IDC_CLEAN_GRAIN_TEXT }) {
+		Enable(id, grey.bCleaning && (m_SetsPP.iDeblock != DEBLOCK_Off || m_SetsPP.bDeband));
 	}
 	SetText(IDC_STATIC_CLEAN_NOTE,
 		!grey.bCleaning ? L"Needs Direct3D 11."
@@ -2033,10 +2056,12 @@ void CVRSettingsPPage::SeeCurve(const Settings_t& from)
 void CVRSettingsPPage::ShowFrameGenStatus()
 {
 #ifdef _WIN64
-	if (m_SetsPP.iFrameGen == FRAMEGEN_Rife) {
+	if (m_SetsPP.iFrameGen == FRAMEGEN_Rife || m_SetsPP.iFrameGen == FRAMEGEN_OccRife) {
 		// TensorRT for RTX is NVIDIA's own download, put by the user in the folder RIFE.
 		const std::wstring dir = CRifeGenerator::FindRuntime();
-		SetText(IDC_FRAMEGEN_STATUS, dir.empty() ? L"RIFE: no folder RIFE beside the filter (the RIFE zip): the pictures are EchoFG's."
+		SetText(IDC_FRAMEGEN_STATUS, dir.empty() ? (m_SetsPP.iFrameGen == FRAMEGEN_Rife
+				? L"RIFE: no folder RIFE beside the filter (the RIFE zip): the pictures are EchoFG's."
+				: L"RIFE: no folder RIFE beside the filter (the RIFE zip): the pictures are OccFGv2's.")
 			: !CRifeGenerator::FindTensorRT(dir).empty() ? L"RIFE: its folder is beside the filter, NVIDIA's TensorRT for RTX in it."
 			: L"RIFE: its folder is beside the filter; on DirectML, NVIDIA's TensorRT for RTX not in it.");
 		return;
@@ -2046,6 +2071,7 @@ void CVRSettingsPPage::ShowFrameGenStatus()
 		: L"NVIDIA VFG: its runtime is not installed (a folder nvidia-vfx beside the filter): Auto makes the pictures with OccFGv2.");
 #else
 	SetText(IDC_FRAMEGEN_STATUS, m_SetsPP.iFrameGen == FRAMEGEN_Rife ? L"RIFE: in the 64-bit filter only. The pictures are EchoFG's."
+		: m_SetsPP.iFrameGen == FRAMEGEN_OccRife ? L"RIFE: in the 64-bit filter only. The pictures are OccFGv2's."
 		: L"NVIDIA VFG: in the 64-bit filter only. Auto makes the pictures with OccFGv2.");
 #endif
 }

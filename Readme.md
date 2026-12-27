@@ -68,12 +68,17 @@ numbers and how they were taken.
 
 - **"Use this method instead of the video processor's chroma upsampling"**: the shaders
   rebuild the colour and hand the GPU's video processor a full 4:4:4 picture. The
-  processor's own chroma comes out between Nearest and Bilinear: 5.6 to 7.0 dB less colour
+  processor's own chroma comes out between Nearest and Bilinear: 5 to 7 dB less colour
   on 10-bit film.
   - Deinterlacing, RTX Video HDR and HDR passthrough carry on. Interlaced video keeps the
     processor's own chroma, since it alone can deinterlace.
   - RTX Video Super Resolution does not take a 4:4:4 picture: untick this option to have
     it.
+- **The processor's colour put back in its place.** Some NVIDIA drivers show the colour of 4:2:0
+  video half a pixel too far right and a whole one too high, and a red neon sign then moves
+  between two presets. The filter asks the driver where it puts it and hands it a picture moved
+  the other way: 5.5 dB more colour on an 8-bit film with an RTX 4060, and RTX Video Super
+  Resolution goes on working.
 - **Six more chroma methods**, ordered by measurement: libplacebo's **EWA Lanczos Sharp**
   (the default now), **EWA Ginseng** and **EWA Lanczos4 Sharpest**, **Jinc (EWA)**,
   **RAVU-zoom** (the best on drawn lines) and **FSRCNNX 8 AR**. The EWA ones and Jinc cost
@@ -86,6 +91,8 @@ numbers and how they were taken.
   XviD and DivX, which leaves a picture without blocks untouched; PP7 and SPP, which soften the
   whole picture. And **debanding** (libplacebo's), on the decoded picture: the
   artifact removal madVR has.
+- **Grain**, off by default: a fine texture laid only where the deblocking or the debanding
+  repaired something, for a wall or a cheek the codec had wiped smooth.
 - **Hide the channel logo**: *Find the logo* finds a TV channel's logo on the film playing,
   its exact shape, and hides it. A list keeps the logos found.
 - **Sharpening**, three methods: Adaptive-Sharpen (best quality, heavier), Unsharp + Clamp
@@ -119,8 +126,10 @@ between two:
 - **EchoFG**, a port of EchoStorm's frame interpolation: the cheapest, 0.5 ms a picture there.
 - Too slow for the GPU, VFG gives way to OccFGv2, and OccFGv2 to EchoFG.
 - **RIFE** (Practical-RIFE 4.26), from a zip of its own, optionally on NVIDIA's TensorRT for
-  RTX: the best pictures at 4K (39.21 dB), for GPUs well above an RTX 4060. Where it falls
-  behind, EchoFG takes over.
+  RTX: 39.21 dB at 4K, for GPUs well above an RTX 4060. Where it falls behind, EchoFG takes over.
+- **OccFGv2 + RIFE**, with the same zip: RIFE finds the motion on a smaller picture and OccFGv2
+  makes the frame. The best of the bench at 1080p (38.98 dB, 14.6 ms) and at 4K (39.26 dB, 17.4 ms).
+  A motion that comes too late is left out, and OccFGv2 goes on alone.
 - The motion is measured once a picture by Optical Flow for everything that wants it
   (DLSS 5 NR, DLSS SR, the DLAA, EchoFG and OccFGv2), with a list for each step. Edge Aegis (Veyra's)
   mends the vectors at the edges of what moves.

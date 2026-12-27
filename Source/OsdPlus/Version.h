@@ -1,4 +1,4 @@
 #pragma once
 
 // Set before building the accepted OSD Plus binary.
-#define OSD_PLUS_VERSION_W L"1.0.15 (3.6)"
+#define OSD_PLUS_VERSION_W L"1.0.16 (3.7)"

@@ -1495,6 +1495,60 @@ static int RunCadenceMade(ID3D11Device* dev, ID3D11DeviceContext* ctx, const wch
 				}
 				Check(bSteps && occ == occWant && light == lightWant && back == backWant && occ != light,
 					std::format("OccFGv2 stepped down makes EchoFG's picture, and its own again once asked for, at {}x{}", W, H).c_str());
+
+				// OccFGv2 + RIFE: RIFE's motion given to the picture it was asked for, and to that one alone;
+				// asked for as pictures instead, a session of another kind. Where RIFE's folder is there
+				// (MPCVR_RIFE_DIR, or RIFE beside the harness).
+				if (W <= 1920 && !CRifeGenerator::FindRuntime().empty()) {
+					const auto settle = [&] {
+						maker.Prepare(dev, ctx, sp.InputLayout(), sp.VertexShader(), sp.SamplerPoint(), sp.SamplerLinear());
+						for (int i = 0; i < 300 && maker.RifeLoading(); i++) {
+							Sleep(100);
+						}
+						return maker.RifeReady();
+					};
+					std::vector<uint8_t> without, with, after;
+					maker.SetGenerator(Gen::OccRife, mode);
+					bool bRife = maker.MakesOcc() && settle() && maker.RifeIsMotion() && make(without) && maker.RifePair(ctx) && maker.RifeAsk(t, 0);
+					ctx->Flush();
+					for (int i = 0; i < 2000 && bRife && !maker.RifeDone(0); i++) {
+						Sleep(1);
+					}
+					bRife = bRife && !maker.TakeRife(ctx, 0, 0) && maker.GiveRife(ctx, 0, t) && !maker.GiveRife(ctx, 0, t) && make(with) && make(after);
+					// Given to a picture that is then not made, it is not the next one's.
+					std::vector<uint8_t> other;
+					bRife = bRife && maker.RifePair(ctx) && maker.RifeAsk(0.25f, 0);
+					ctx->Flush();
+					for (int i = 0; i < 2000 && bRife && !maker.RifeDone(0); i++) {
+						Sleep(1);
+					}
+					bRife = bRife && maker.GiveRife(ctx, 0, 0.25f) && make(other);
+					// The grain matching's seed moves from one picture to the next: what RIFE's motion changes is
+					// told from it by how much.
+					const auto Apart = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+						double sum = 0;
+						for (size_t i = 0; i < a.size() && i < b.size(); i++) {
+							sum += ((double)a[i] - b[i]) * ((double)a[i] - b[i]);
+						}
+						return 10 * std::log10(65025.0 * std::max<size_t>(a.size(), 1) / std::max(sum, 1.0));
+					};
+					const double seeds = bRife ? Apart(without, after) : 0, moved = bRife ? Apart(without, with) : 0, astray = bRife ? Apart(without, other) : 0;
+					Check(bRife && moved < seeds - 1 && std::abs(astray - seeds) < 1, std::format("OccFGv2 weighs RIFE's motion in the picture given it, and in no other, at {}x{} ({})",
+						W, H, (const char*)CW2A(maker.RifeStatus().c_str())).c_str());
+					if (bRife) {
+						Out("  OccFGv2 + RIFE: PSNR against the picture truly there %.2f dB, %.2f without; the two %.2f dB apart, two seeds of the grain %.2f; RIFE %.1f ms\n",
+							PsnrBgra(truth, with, W, H, true, margin), PsnrBgra(truth, without, W, H, true, margin), moved, seeds, maker.RifeMs());
+					}
+					maker.SetGenerator(Gen::Rife, mode);
+					bRife = !maker.RifeIsMotion() && !maker.MakesOcc() && settle() && maker.RifePair(ctx) && maker.RifeAsk(t, 0);
+					ctx->Flush();
+					for (int i = 0; i < 2000 && bRife && !maker.RifeDone(0); i++) {
+						Sleep(1);
+					}
+					Check(bRife && !maker.GiveRife(ctx, 0, t) && maker.TakeRife(ctx, 0, 0) && maker.Made(0).desc.Width == (UINT)W,
+						std::format("RIFE asked for its pictures after its motion makes them, at {}x{}", W, H).c_str());
+					maker.SetGenerator(Gen::EchoFG, mode);
+				}
 			}
 		}
 
