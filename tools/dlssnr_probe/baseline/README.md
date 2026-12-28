@@ -1,11 +1,10 @@
 # The reference numbers
 
-`run_all_report.txt` here is what the whole battery measured on 27 December 2026, on an
+`run_all_report.txt` here is what the whole battery measured on 28 December 2026, on an
 RTX 4060 (driver 621.40) with the Windows desktop in HDR, Windows' hardware-accelerated GPU
 scheduling on and NVIDIA's *Prefer maximum performance* set in the driver's global settings,
-all fifty-one steps green. The filter and the tools are the code of `370aebc7`, as the
-report's commit line says, both built by MSVC 14.44; four of the steps were measured again within the
-quarter of an hour, by the filter of `efde3747` (the next section but one). `run_all.cmd` masks
+all fifty-one steps green. The filter and the tools are the code of `80719092`, as the
+report's commit line says, both built by MSVC 14.44, and every step is of the one run. `run_all.cmd` masks
 the working folder and the user's profile in it (`<repo>`, `%USERPROFILE%`). It is the thing a
 merge from upstream is compared against, at step 8 of
 [MERGING-UPSTREAM.md](../../../MERGING-UPSTREAM.md):
@@ -39,6 +38,51 @@ down. The tables move with:
 So the baseline is a local artefact of a known-good state, not a universal truth. When a
 merge lands and the numbers are explained, replace this file with the new report — that is
 step 10.
+
+## 28 December 2026: two, three and four times the film
+
+Against the report of the same morning (`44e16c57`), 4229 rows compared, 52 moved, none gone and 411 new, no
+failure in either; fifty-one steps, on the same machine, driver and saved settings. The code since is
+`63b34f9a` to `80719092`: the frame generation's target as a multiple of the film's own pictures, which leaves
+the screen at its rate.
+
+- **The new rows are all of "the cadence slips' schedule"**: 73 cases of a film, a screen and a multiple, from
+  60 to 240 Hz, five minutes each, with the checks made of them.
+- 35 rows moved there, and one of them says something. The others are checks that say `ok` and are matched by
+  their place in the step: the new ones stand before some of them, and every line the step had is in it still,
+  to the character. The one is "24@60, a late start", 18 pictures left out for 15: the simulated screen holds a
+  frame for the interval it was presented with, as DXGI does, where it held it for the next one's.
+- 17 rows moved elsewhere, none of them the code's:
+  - 13 of the logo step, its logos through x264 alone, as from one run to the next. One is lower than the
+    last nine references have it, 39.99 dB where they go from 40.51 to 41.48: the step played again four times gave
+    40.79, 40.71, 40.55 and 41.11, and nothing it runs has changed;
+  - 2 of "HDR settings changed while playing", 0.7 of a picture a second counted over a moment;
+  - 2 of the pipeline's times, 10.49 ms for 9.90 from upload to done.
+- **What this report does not hold** is a multiple on a real screen: no step of the battery plays one. It was
+  measured in MPC-HC at 60 and 120 Hz, and the manual gives the figures.
+
+## 28 December 2026: Neural Deblock's weights in its shaders
+
+Against the report of 27 December (`a4238007`), 4228 rows compared, 15 moved, none gone and 1 new, no failure
+in either; fifty-one steps, on the same machine, driver and saved settings. The code since is `efde3747` to
+`23f1b203`: RIFE's generators changed one for the other without ONNX Runtime refusing the second, the texts of
+the settings window, the DLSS DLLs told found or missing, and Neural Deblock twice as fast.
+
+- **The times are not among the rows**, so the comparison says nothing of what this was for: in "artifact
+  removal on film" the network takes 2.98 ms at 1080p for 5.65, and 9.60 ms at 4K for 18.17. Of its scores
+  there two moved at all, by 0.001 dB.
+- The new row is of a check in the same step: the network with its weights in its shaders gives, to the bit,
+  the picture it gives with them read from a buffer, at three sizes.
+- 15 rows moved, none of them the code's:
+  - 10 of the logo step, its logos through x264 alone, as from one run to the next; the largest 40.62 to
+    39.95 dB, which was 39.99 in the reference before the last;
+  - 3 of "HDR settings changed while playing", 0.7 of a picture a second counted over a moment;
+  - the brightest pixel of "the HDR curve on an RTX Video HDR picture", 610.2 to 615.7 nits. Played again,
+    three times by this filter and three by 3.7's, in turns, both gave the one or the other: 610.2 twice and
+    615.7 once, 615.7 twice and 610.2 once. It is 5.5 nits apart, as 612.4 is from the 606.9 of a picture
+    without Super Resolution, so the report of 27 December had most likely missed it too, and what the
+    correction of the chroma moves here is 3.3 nits;
+  - the pipeline's upload to done, 9.90 ms for 10.17.
 
 ## 27 December 2026: the chroma of an NVIDIA processor put back in its place
 
