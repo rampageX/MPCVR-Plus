@@ -1,19 +1,16 @@
-# MPCVR-Plus OSD v1.0.17 (3.8)
+# MPCVR-Plus OSD v1.0.18 (3.8.1)
 
-Based on [MPCVR-Plus 3.8](https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.8).
+Based on [MPCVR-Plus 3.8.1](https://github.com/HumbleUser33/MPCVR-Plus/releases/tag/MPCVR-Plus-3.8.1).
 
-- Adds source-rate 2x, 3x and 4x frame generation targets without switching display refresh rate.
-- Integrates upstream Neural Deblock shader optimization, settings hints and installed library detection.
-- Fixes switching between RIFE and OccFGv2 + RIFE.
-- Retains OSD Plus audio and hardware telemetry, DTS 96/24 recognition, and dark settings integration.
+- Integrates upstream VFG GPU compatibility detection, cadence and frame timing fixes, and clearer statistics.
+- Fixes the dark settings group-box caption and border repaint when switching controls from disabled to enabled, across all settings tabs. Light-host rendering remains native.
+- Retains OSD Plus audio and hardware telemetry, including DTS 96/24 recognition.
 
-The optional RIFE runtime is not bundled. Existing upstream 3.5–3.7 RIFE runtime files remain compatible.
+Optional RIFE runtime files remain unchanged from 3.8 and are not bundled.
 
 ## Build
 
-- Source: `d5fb160ecbf0d8aa3675674b8feb5791a4d17b47`
-- [Windows x86 and x64 build](https://github.com/rampageX/MPCVR-Plus/actions/runs/52322237131)
+- Source: `2b57e096da5f7030e95b4be6c9cca5a40a99ffe1`
+- [Windows x86 and x64 build](https://github.com/rampageX/MPCVR-Plus/actions/runs/52574895219)
 
-Both architectures passed CI. Per maintainer request, this release follows upstream directly without a separate manual playback acceptance round.
-
-The archive includes both architectures and installation scripts.
+Both architectures passed CI. Per maintainer request, released without a separate manual playback or UI acceptance round. The archive includes both architectures and installation scripts.
