@@ -83,7 +83,7 @@ void CFrameMaker::SetGenerator(const Generator generator, const unsigned vfgMode
 	m_bSteppedOffVfg = false;
 	if (!WantsRife() || !bSameRife) {   // its pictures and its motion are two sessions
 		StopRife(false);
-		m_bRifeFailed = false;
+		m_bRifeFailed = m_bRifeTooSlow = false;
 	}
 	if (generator != Generator::Vfg) {
 		StopVfg();
@@ -143,12 +143,11 @@ void CFrameMaker::ReleaseUnusedMotion()
 }
 
 // Another motion costs another time: EchoFG's are timed again from the next pair (the renderer
-// times one as soon as there are none, CadenceTakePicture), rather than the budget and the
+// times one as soon as there are none, CadenceTimeUnseen), rather than the budget and the
 // statistics keeping those of the motion before.
 void CFrameMaker::ForgetMotionTimes()
 {
-	m_echoTimes.Clear();
-	m_pairTimes.Clear();
+	TimeEchoAgain();
 	m_shownMotion = Motion::None;
 }
 
@@ -179,14 +178,14 @@ std::wstring CFrameMaker::MotionText() const
 {
 	const wchar_t* const aegis = m_bEdgeAegisHalf && Width() > 2560 ? L"Edge Aegis at half resolution" : L"Edge Aegis";
 	switch (m_shownMotion) {
-	case Motion::OpticalFlow: return std::format(L"{} on the pair, {}, for {}", m_PairFlow.GetStatusLine(),
-		m_source == Source::Merged ? std::format(L"camera and raw, merged with {}", aegis)
+	case Motion::OpticalFlow: return std::format(L"{}, {}, for {}", m_PairFlow.GetStatusLine(),
+		m_source == Source::Merged ? std::format(L"camera and raw, {}", aegis)
 		: m_source != Source::Cleaned ? L"raw" : m_pairFlow.globalModel > 0 ? L"camera" : L"cleaned", OwnName());
-	case Motion::StageMerged: return std::format(L"merged with {} for {}", aegis, OwnName());
-	case Motion::EchoStorm:   return std::format(L"EchoStorm {}x{} on the pair{}, for {}",
+	case Motion::StageMerged: return std::format(L"{} for {}", aegis, OwnName());
+	case Motion::EchoStorm:   return std::format(L"EchoStorm {}x{}{}, for {}",
 		m_EchoFlow.AnalysisWidth(), m_EchoFlow.AnalysisHeight(),
-		!m_bPairAegis ? std::wstring() : std::wstring(L" and ") + aegis, OwnName());
-	case Motion::Vfg:         return m_vfgMode < CVfgGenerator::High ? std::format(L"NVIDIA VFG's own, on {} lines", VfgMotionLines())
+		!m_bPairAegis ? std::wstring() : std::wstring(L", ") + aegis, OwnName());
+	case Motion::Vfg:         return m_vfgMode < CVfgGenerator::High ? std::format(L"NVIDIA VFG's own, {} lines", VfgMotionLines())
 		: std::wstring(L"NVIDIA VFG's own");
 	default:                  return {};   // the stage's, which says so itself
 	}
@@ -244,17 +243,33 @@ void CFrameMaker::TimeEchoAgain()
 {
 	m_echoTimes.Clear();
 	m_pairTimes.Clear();
+	m_bTimingPending = false;
+	m_bPairTimingPending = false;
+	m_madeCold = m_pairCold = kCold;
+	m_lastMadeMs = m_lastPairMs = 0.0;
 }
 
 std::wstring CFrameMaker::VfgStatus() const
 {
 	switch (m_vfgState.load()) {
-	case kVfgLoading: return L"loading its model";
+	case kVfgLoading: return L"VFG loading";
 	case kVfgReady:   return std::wstring(ModeName(m_vfgMode))
-		+ (m_vfgMode != m_vfgAsked ? std::format(L" ({} is too slow here)", ModeName(m_vfgMode + 1)) : std::wstring());
+		+ (m_vfgMode != m_vfgAsked ? std::format(L" ({} too slow)", ModeName(m_vfgMode + 1)) : std::wstring());
 	case kVfgFailed:  return m_Vfg.Status();
 	default:          return {};
 	}
+}
+
+std::wstring CFrameMaker::VfgWhyNot() const
+{
+	if (m_wanted != Generator::Vfg) {
+		return m_bSteppedOffVfg ? std::wstring(L"VFG too slow") : std::wstring();
+	}
+	if (VfgReady()) {
+		return {};
+	}
+	const std::wstring why = VfgStatus();
+	return why.empty() ? std::wstring(L"VFG not started") : why;
 }
 
 // VFG's runtime and model, loaded on a thread of their own: the model alone takes some 220 ms
@@ -285,6 +300,9 @@ void CFrameMaker::StartVfg()
 		// was guessed at 26 to 35 ms, which made none and kept none from being late.
 		const bool ok = m_Vfg.Init(pDevice) && m_Vfg.Ensure(w, h, format, mode, flow);
 		m_vfgWarmMs = ok ? m_Vfg.WarmUp() : -1.0;
+		if (!ok) {
+			m_Vfg.Release();   // CUDA's context with it, held for the whole film otherwise, for nothing
+		}
 		m_vfgState.store(ok ? kVfgReady : kVfgFailed);
 	});
 }
@@ -340,6 +358,22 @@ std::wstring CFrameMaker::RifeStatus() const
 	return m_pRife ? m_pRife->Status() : std::wstring();
 }
 
+std::wstring CFrameMaker::RifeWhyNot() const
+{
+	if (!WantsRife() || RifeReady()) {
+		return {};
+	}
+	return m_bRifeTooSlow ? L"RIFE too slow"
+		: RifeFailed() ? (m_pRife ? L"RIFE failed to load" : L"RIFE not detected")
+		: RifeLoading() ? L"RIFE loading" : L"RIFE not started";
+}
+
+std::wstring CFrameMaker::RifeEngine() const
+{
+	return !RifeReady() ? std::wstring() : m_pRife->OnTensorRT() ? std::wstring(L"TensorRT")
+		: m_pRife->TensorRTWhy().empty() ? std::wstring(L"DirectML") : std::wstring(L"DirectML (TensorRT failed to load)");
+}
+
 // Its runtime, its model, the Direct3D 12 device and the session at the pictures' size, made on its
 // thread: seconds (CRifeGenerator::Start). The pictures are EchoFG's meanwhile.
 void CFrameMaker::StartRife()
@@ -367,7 +401,7 @@ void CFrameMaker::StartRife()
 void CFrameMaker::GiveUpRife(const std::wstring& why)
 {
 	StopRife(false);
-	m_bRifeFailed = true;
+	m_bRifeFailed = m_bRifeTooSlow = true;
 	m_rifeWhy = why;
 }
 
@@ -459,14 +493,16 @@ bool CFrameMaker::GiveRife(ID3D11DeviceContext* pContext, const int k, const flo
 	return true;
 }
 
-void CFrameMaker::Release(const bool bWait)
+void CFrameMaker::Release(const bool bWait, const bool bAskVfgAgain)
 {
 	StopVfg();
 	m_Vfg.Release();
-	m_vfgState.store(kVfgNone);
+	if (bAskVfgAgain || !VfgFailed()) {
+		m_vfgState.store(kVfgNone);
+	}
 	StopRife(bWait);
 	ReapRife(bWait);
-	m_bRifeFailed = false;
+	m_bRifeFailed = m_bRifeTooSlow = false;
 	m_bOcc = m_bOccWanted;
 	Reset();
 	m_Synth.Release();
@@ -492,12 +528,10 @@ void CFrameMaker::Release(const bool bWait)
 		q.Release();
 	}
 	m_pPairTimingMid.Release();
-	m_bTimingPending = false;
-	m_bPairTimingPending = false;
 	m_bProbePending = false;
 	m_bProbeOpen = false;
-	m_echoTimes.Clear();
-	m_pairTimes.Clear();
+	m_bProbeCold = false;
+	TimeEchoAgain();
 	m_vfgTimes.Clear();
 	m_vfgTimedOnPictures = 0;
 	m_probeCount = m_probeNext = 0;
@@ -536,20 +570,24 @@ bool CFrameMaker::Take(ID3D11Device* pDevice, ID3D11DeviceContext* pContext, ID3
 		// Another size, another place: nothing before it to compare with or make from.
 		StopVfg();
 		StopRife(false);
-		m_bRifeFailed = false;
+		m_bRifeFailed = m_bRifeTooSlow = false;
 		if (SteppedOffOcc()) {
 			m_bOcc = true;   // tried again at this size: what it takes is not known
-			TimeEchoAgain();
 		}
 		m_rect = rect;
 		m_format = bb.Format;
 		Reset();
 		m_bReady = false;
 		bStartedOver = true;
-		// The probe's work is the size's: its times start again. A made picture's, kept as a
-		// multiple of the probe, carry over.
+		// The probe's work is the size's: its times start again, and a made picture's with them. Those
+		// were kept as a multiple of the probe until 3.8.1, but one does not follow the other from size to
+		// size: a player opened in a window and then given the whole screen said 2.0 to 5.6 ms for
+		// OccFGv2 at 2160p, and 1.6 to 9.7 for its motion, by what the window had been, where they
+		// took 2.9 and 0.85 -- and the hiccups were judged by it.
 		m_probeCount = 0;
 		m_probeNext = 0;
+		m_bProbeCold = true;
+		TimeEchoAgain();
 		for (auto& t : m_pictures) {
 			if (FAILED(t.Create(pDevice, bb.Format, w, h, Tex2D_DefaultShader))) {
 				DLog(L"CFrameMaker::Take() : the copies of {}x{} could not be made", w, h);
@@ -864,7 +902,7 @@ CFrameMaker::PairWork CFrameMaker::PairFor(ID3D11DeviceContext* pContext, ID3D11
 	return { motion, (m_motion == Motion::Stage && !motionName) ? 0 : m_synthName, bMeasured, bOfStage ? pBackward : nullptr };
 }
 
-// What a made picture costs the GPU now: the last five times one was made, timed on the GPU,
+// What a made picture costs the GPU now: the last nine times one was made, timed on the GPU,
 // each brought to the GPU's pace of the moment, and their median; until one has been made,
 // guessed from the size, from what was measured in MPC-HC on an RTX 4060 (about 3 ms a million
 // pixels) with room to spare. The pace is the probe's: work every picture has, timed while made
@@ -1004,9 +1042,14 @@ double CFrameMaker::ReadTimes(ID3D11DeviceContext* pContext)
 			m_bTimingPending = false;
 		}
 		if (hr == S_OK) {
-			m_echoTimes.Add(ms, ProbeMs(), kEchoTimes, m_bTimedPair ? motionMs : -1.0);
-			m_bLastReadVfg = false;
-			made = ms;
+			m_lastMadeMs = ms;
+			if (m_madeCold > 0) {
+				m_madeCold--;
+			} else {
+				m_echoTimes.Add(ms, ProbeMs(), kEchoTimes, m_bTimedPair ? motionMs : -1.0);
+				m_bLastReadVfg = false;
+				made = ms;
+			}
 		}
 	}
 	if (m_bPairTimingPending) {
@@ -1016,7 +1059,12 @@ double CFrameMaker::ReadTimes(ID3D11DeviceContext* pContext)
 			m_bPairTimingPending = false;
 		}
 		if (hr == S_OK) {
-			m_pairTimes.Add(ms, ProbeMs(), kEchoTimes, m_bPairTimedMotion ? motionMs : -1.0);
+			m_lastPairMs = ms;
+			if (m_pairCold > 0) {
+				m_pairCold--;
+			} else {
+				m_pairTimes.Add(ms, ProbeMs(), kEchoTimes, m_bPairTimedMotion ? motionMs : -1.0);
+			}
 		}
 	}
 	if (m_bProbePending) {
@@ -1025,7 +1073,9 @@ double CFrameMaker::ReadTimes(ID3D11DeviceContext* pContext)
 		if (hr != S_FALSE) {
 			m_bProbePending = false;
 		}
-		if (hr == S_OK && ms > 0) {
+		if (hr != S_FALSE && m_bProbeCold) {
+			m_bProbeCold = false;
+		} else if (hr == S_OK && ms > 0) {
 			m_probeMs[m_probeNext] = (float)ms;
 			m_probeNext = (m_probeNext + 1) % (int)std::size(m_probeMs);
 			m_probeCount = std::min(m_probeCount + 1, (int)std::size(m_probeMs));

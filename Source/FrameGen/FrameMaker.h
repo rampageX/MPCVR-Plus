@@ -124,7 +124,8 @@ public:
 	const wchar_t* OwnName() const { return m_bOcc ? L"OccFGv2" : L"EchoFG"; }
 	// EchoFG makes them because the GPU had no time for OccFGv2.
 	bool SteppedOffOcc() const { return m_bOccWanted && !m_bOcc; }
-	// What EchoFG takes forgotten: a picture is made and timed again before one is wanted.
+	// What EchoFG takes forgotten, a timing the GPU has not said yet with it: a picture is made and
+	// timed again before one is wanted. The first kCold made from there on do not count.
 	void TimeEchoAgain();
 	unsigned VfgMode() const { return m_vfgMode; }
 	// EchoFG makes the pictures because VFG's low model had no time either.
@@ -137,6 +138,10 @@ public:
 	bool VfgLoading() const { return m_vfgState.load() == kVfgLoading; }
 	bool VfgFailed() const { return m_vfgState.load() == kVfgFailed; }
 	std::wstring VfgStatus() const;
+	// Why VFG does not make the pictures though it was asked to: no GPU for it, no runtime, its model
+	// loading, too slow. Empty where it does or was not asked for; and what failed, for the trace.
+	std::wstring VfgWhyNot() const;
+	const std::wstring& VfgDetail() const { return m_Vfg.Detail(); }
 
 	// RIFE: started at the next Prepare, on a thread of its own, EchoFG making the pictures
 	// meanwhile, and for good where it cannot run (RifeStatus says why).
@@ -148,6 +153,10 @@ public:
 	// What RIFE makes is its motion, for OccFGv2 to weigh (GiveRife), and not the pictures (TakeRife).
 	bool RifeIsMotion() const { return m_wanted == Generator::OccRife; }
 	std::wstring RifeStatus() const;
+	// The same in the few words the statistics have room for: why RIFE makes none though it was asked
+	// to, empty where it does; and what it runs on.
+	std::wstring RifeWhyNot() const;
+	std::wstring RifeEngine() const;
 	// RIFE stopped, EchoFG making every picture, until the pictures' size changes (Take) or the
 	// generator is asked for again: why, for RifeStatus.
 	void GiveUpRife(const std::wstring& why);
@@ -174,7 +183,10 @@ public:
 	uint64_t RifeFrames() const { return m_rifeFrames; }
 	uint64_t RifeAsked() const { return m_rifeAsked; }
 	uint64_t RifeTaken() const { return m_rifeTaken; }
-	void Release(bool bWait = true);        // false: RIFE's session, if it is being made, is let go of by Reap
+	// bWait false: RIFE's session, if it is being made, is let go of by Reap. bAskVfgAgain false: a VFG
+	// that could not run is not tried again for that.
+	void Release(bool bWait = true, bool bAskVfgAgain = true);
+	bool Holds() const { return m_pictures[0].pTexture != nullptr; }   // anything: Take has been called
 	void Reap() { if (!m_rifeStopping.empty()) ReapRife(false); }
 	// The next picture follows nothing: a seek, another place, the slips back after a while.
 	void Reset();
@@ -230,7 +242,7 @@ public:
 	Tex2D_t& Made(int index) { return m_rifeMade[index] ? *m_rifeMade[index] : m_madeByVfg[index] ? m_vfgOut[index] : m_made[index]; }
 	Motion LastMotion() const { return m_motion; }
 
-	// What a made picture costs the GPU now, whoever makes them now. EchoFG's: the last five
+	// What a made picture costs the GPU now, whoever makes them now. EchoFG's: the last nine
 	// timed, each brought to the GPU's pace of the moment, and their median; until one has been
 	// timed, guessed from the size. VFG's: a low one of the last nine, from its model's own
 	// warming up on (CVfgGenerator::WarmUp).
@@ -238,9 +250,20 @@ public:
 	// EchoFG's own, whoever makes the pictures now: a hiccup VFG has no time for is made by EchoFG
 	// where this fits (CDX11VideoProcessor::CadencePresentMade).
 	double EchoMs() const;
-	int EchoTimedCount() const { return m_echoTimes.count; }
+	// Timed as often as its median takes to be one: before that the statistics have nothing to say,
+	// and the renderer times it again (CDX11VideoProcessor::CadenceTimeUnseen).
+	bool OwnTimesKnown() const { return m_echoTimes.count >= 3; }
+	bool OwnTimesFull() const { return m_echoTimes.count >= kEchoTimes; }
+	// A hiccup's whole frame: VFG's, or OccFGv2's or EchoFG's with its pair's work, which is asked for
+	// ahead of it (PreparePair) and timed apart. HiccupSynthMs: without the motion, for the statistics.
+	double HiccupMs(const bool bVfg) const { return MadeMsOf(bVfg) + (bVfg ? 0.0 : PairMs()); }
+	double HiccupSynthMs() const { return SynthMs() + (MakesVfg() ? 0.0 : std::max(PairMs() - std::max(PairMotionMs(), 0.0), 0.0)); }
+	double LastPairMs() const { return m_lastPairMs; }   // the last one timed, 0 until then
+	// The last whole one timed at this size, those that do not count among them, which took longer than
+	// the next will; 0 until then.
+	double LastHiccupMs() const { return m_lastMadeMs + m_lastPairMs; }
 	// Of VFG's times, those of pictures made, its warming up left out: none yet, and the renderer
-	// makes one on the pair at hand, not shown (CDX11VideoProcessor::CadenceTakePicture). And what
+	// makes one on the pair at hand, not shown (CDX11VideoProcessor::CadenceTimeUnseen). And what
 	// the model took as it was loaded, -1 until then.
 	int VfgTimedCount() const { return m_vfgTimedOnPictures; }
 	double VfgWarmMs() const { return m_vfgWarmMs; }
@@ -259,6 +282,9 @@ public:
 	void BeginProbe(ID3D11Device* pDevice, ID3D11DeviceContext* pContext);
 	void EndProbe(ID3D11DeviceContext* pContext);
 	double ProbeMs() const;
+	// Known at this size, from as many pictures as its median is of: what is timed before is
+	// brought to a pace that is not the GPU's yet.
+	bool PaceKnown() const { return m_probeCount >= (int)std::size(m_probeMs); }
 	// What the GPU has finished timing; a made picture's time when one was just read, else -1.
 	double ReadTimes(ID3D11DeviceContext* pContext);
 
@@ -308,6 +334,7 @@ private:
 	std::vector<std::unique_ptr<CRifeGenerator>> m_rifeStopping;   // asked to stop, their threads not ended yet
 	bool m_bRifeFailed = false;         // before it could start: no folder, no picture
 	std::wstring m_rifeWhy;
+	bool m_bRifeTooSlow = false;        // given up (GiveUpRife)
 	uint64_t m_rifeJob[CRifeGenerator::kOutputs] = {};   // the interval's jobs, 0 where none
 	uint64_t m_rifeLastJob = 0;
 	ID3D11ShaderResourceView* m_pRifeMotion = nullptr;   // GiveRife's, one of m_pRife's, and what it is of
@@ -371,6 +398,12 @@ private:
 	CComPtr<ID3D11Query> m_pPairTimingMid;
 	bool m_bPairTimingPending = false;
 	bool m_bPairTimedMotion = false;
+	// Made cold, a frame takes up to three times what the ones after it do, and the second is still
+	// slow on its motion: neither counts.
+	static constexpr int kCold = 2;
+	int m_madeCold = kCold, m_pairCold = kCold;   // left to time since the times were forgotten
+	double m_lastMadeMs = 0.0;
+	double m_lastPairMs = 0.0;
 	// The last times of one generator.
 	struct MadeTimes {
 		static constexpr int kMost = 9;
@@ -381,7 +414,7 @@ private:
 		void Add(double time, double probeMs, int most, double motionMs = -1.0);
 		void Clear() { count = next = 0; }
 	};
-	static constexpr int kEchoTimes = 5;
+	static constexpr int kEchoTimes = MadeTimes::kMost;
 	MadeTimes m_echoTimes, m_vfgTimes, m_pairTimes;
 	const MadeTimes& Times() const { return MakesVfg() ? m_vfgTimes : m_echoTimes; }
 	enum class Part { All, Motion, Synthesis };
@@ -394,4 +427,5 @@ private:
 	bool m_bProbeOpen = false;
 	float m_probeMs[5] = {};
 	int m_probeCount = 0, m_probeNext = 0;
+	bool m_bProbeCold = false;           // the one to be read is another size's, or this size's first
 };

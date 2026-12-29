@@ -233,11 +233,6 @@ void CDX11VideoProcessor::WaitForScheduledPresent(const CPresentSchedule::Plan& 
 		m_PictureDone.Sleep(m_PreciseSleep, std::min(remainingMs, 10.0));
 	}
 
-	// Not done at its present time. A frame of the frame generation is put in the back buffer
-	// just before it, with the refresh before the screen takes it: not counted.
-	if (!tickDone && !plan.bFrame) {
-		m_RenderAhead.CountLate();
-	}
 	m_tickPictureDone = tickDone;
 	if (bMeasure) {
 		const uint64_t tickEnd = tickDone ? tickDone : GetPreciseTick();
@@ -372,9 +367,6 @@ void CDX11VideoProcessor::HoldUntilPresentTime(const REFERENCE_TIME frameStartTi
 		m_PictureDone.Sleep(m_PreciseSleep, std::min(rtRemaining / 10000.0, 10.0));
 	}
 
-	if (!tickDone) {
-		m_RenderAhead.CountLate(); // not done at its present time
-	}
 	m_tickPictureDone = tickDone;
 	if (bMeasure) {
 		// Exact when the GPU was done in time. Otherwise the picture took at least
@@ -431,6 +423,10 @@ bool CDX11VideoProcessor::TraceBegin(CPacingTrace::Picture& traced, const int fi
 void CDX11VideoProcessor::PlanPicture(CPresentSchedule::Plan& plan, int& nFrames, long long& tickPictureDue, const int field,
 	const REFERENCE_TIME frameDueTime, const uint64_t tickStart)
 {
+	if (m_bCountsStart.exchange(false)) {
+		m_PresentSchedule.ClearCounts();
+		m_RenderStats.dropped2 = m_RenderStats.failed = 0;
+	}
 	ReadPresentSchedule();
 	CRefTime rtNow;
 	if (SUCCEEDED(m_pFilter->StreamTime(rtNow))) {
@@ -443,8 +439,9 @@ void CDX11VideoProcessor::PlanPicture(CPresentSchedule::Plan& plan, int& nFrames
 		// thread does not wait for.
 		const double drawMs = std::max((double)(tickNow - (long long)tickStart) * 1000.0 / GetPreciseTicksPerSecond(),
 			m_RenderAhead.MaxLatencyMs());
-		// What a made picture would take now, with the margin CadencePresentMade allows it.
-		m_PresentSchedule.SetMadeMs(CadenceSlips() == CADENCE_SLIPS_OnCutOrMade && m_FrameMaker.Ready() ? m_FrameMaker.MadeMs() + 1.0 : 0.0);
+		// What a made picture would take now, with what CadencePresentMade allows for besides.
+		m_PresentSchedule.SetMadeMs(CadenceSlips() == CADENCE_SLIPS_OnCutOrMade && m_FrameMaker.Ready()
+			? m_FrameMaker.HiccupMs(m_FrameMaker.MakesVfg()) + CadenceMarginMs(m_FrameMaker.MakesVfg()) : 0.0);
 		// The frame generation's frames once the film has settled; Choose's plan until then,
 		// and wherever it has nothing to make, which the screen's rate says.
 		m_PresentSchedule.SetFrameGeneration(FgEvery(), FrameGenTimes(m_iFrameGenTarget));

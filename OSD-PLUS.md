@@ -1,14 +1,12 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.17 (MPCVR-Plus 3.8)
+## Version 1.0.18 (MPCVR-Plus 3.8.1)
 
-Integrates MPCVR-Plus 3.8 (`077b1ca6109ca9cf53cac4d20143ebc1b7534edd`), upstream build 3055.
-Includes source-rate 2x/3x/4x frame generation targets, faster Neural Deblock,
-updated settings hints and optional runtime detection, and RIFE switching fixes.
-RIFE remains optional and its runtime is not bundled; upstream 3.5–3.8 runtime
-files are unchanged. The OSD identifies this combination as `OSD-Plus 1.0.17 (3.8)`.
-Retains the hidden sync graph, audio telemetry including DTS 96/24 recognition,
-dark dialogs and low-frequency CPU/GPU sampling.
+Integrates MPCVR-Plus 3.8.1 (`2c3ee4a8e1da18b00ec9836cd2cdeb26a448554e`), upstream build 3064.
+Includes VFG compatibility detection, cadence and timing fixes, and clearer statistics.
+Fixes dark settings group boxes repainting with light-theme colours when enabled.
+Optional RIFE runtime files remain unchanged from 3.8 and are not bundled.
+Retains OSD Plus audio telemetry including DTS 96/24, hardware sampling and dark settings.
 
 ## Branches and upstream updates
 
