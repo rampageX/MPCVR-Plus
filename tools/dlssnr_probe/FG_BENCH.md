@@ -847,6 +847,10 @@ Optical Flow raw, on the RTX 4060:
 
 ### OccFGv2 (`--tfggen --fggens echo,occ2`, 23 December 2026)
 
+(In the filter from 3.6 to 3.8.1. OccFGv3, below, has replaced it, and it left the filter and this bench on 31
+December 2026: its code, the judge's training and the switches named here are in the revision before,
+`git show e67417bc`.)
+
 **What was wrong, and had not been seen.** The bench's film shows little of it. A tracking shot of
 another one does: 25 pictures a second, 1080p, HEVC at 2.8 Mb/s, the camera drawing back from two
 people standing before a window while others sit at tables in front of them, a channel's logo in a corner
@@ -1000,6 +1004,8 @@ What these numbers say:
 
 ### OccFGv2 with RIFE's motion (`--fggens occ2,occrife`, 24 December 2026)
 
+(In the filter from 3.7 to 3.8.1, and gone with OccFGv2: OccFGv3 with RIFE's motion, below, is what stands in its place.)
+
 **Why RIFE is slow.** Not for its products. Its lite model does half of them (20 thousand million a 1080p picture against
 43) and is 12 % faster, 56 ms against 64 in 32-bit floats: what it moves is nearly the same, 3.1 thousand million values
 against 3.7, over half of it between the network's five blocks, where the flow is enlarged and the pictures warped at
@@ -1034,6 +1040,103 @@ that frame: 29 facts for 25, 514 weights for 450, learned on the same 24 stretch
 Along the picture's edges at 4K it is 0.2 dB behind OccFGv2 alone. Of its time, 10.8 ms are RIFE's, on a queue of its own
 as the picture is drawn, and 3.8 the synthesis, which is all there is to do when the refresh comes.
 
+### OccFGv3 (`--tfggen --fggens echo,occ3`, 29 and 30 December 2026)
+
+**What was wrong.** On a flight over a city, façades came out torn: seams along the edges of patches a hundred to two hundred
+pixels wide, moving from one picture to the next. Optical Flow takes a façade of windows all alike one storey off there, in those
+patches, both ways round, and its cost says nothing of it; at the film's own rate as at half of it. EchoFG and OccFGv2 stand on
+those vectors: 28.91 and 30.26 dB on the shot (48 pairs, 1080p, one picture in two hidden), where VFG makes 38.34 and RIFE 37.60.
+OccFGv2's own repair, a neighbour's vector where it fits better, finds nothing: under the wrong storey the two pictures agree
+nearly as well, and within a patch every neighbour is as wrong.
+
+**The contest** (`Shaders/d3d11/cs_occ3_motion.hlsl`). Each block of 32 pixels of the picture made tries fourteen motions: the middle
+one of Optical Flow's vectors there, those of blocks 32, 64 and 128 pixels away, and none at all. Each is first moved to where the two
+pictures agree best near it, on 16 points strewn over the block and round it: on a façade seen from the side the motion found 128 pixels away
+is off by two pixels, and loses to the wrong storey for that. Then the blocks settle with their four neighbours on motions that go together (min-sum,
+twelve rounds), and blocks of 16 do it again among theirs (two rounds). It is held once a pair, half way between the two, and its motions
+carried to the moment of each picture made: as good as held again at a quarter and three quarters, and each picture after the first a third cheaper. Nothing but this, the two pictures averaged along the motions
+found, makes 37.93 dB on the façades. Twelve rounds and not six: 0.12 dB there, 0.38 in what covers and uncovers; two for the small
+blocks do as well as six.
+
+**The network** (`cs_occ3_net.hlsl`, `occ_flow/network.py`, 136 thousand weights). On an ordinary shot one motion a block is not
+enough: at the edge of a person there are two, and each point of the picture has to be given one of them, and the frame that shows it. For each cell of 8
+pixels 26 motions are weighed -- the contest's there and round it, Optical Flow's both ways round, there, where they say the cell came
+from and beside it, none at all -- by one small rule, the same for all of them, told how far apart the two pictures are under each, whether what is there in
+either picture moves that way itself, and what a network of convolutions sees round the cell. The two that count go on to one point in
+four, which weighs those of the four cells round it, their mean, and standing still. A motion that takes a point out of one of the pictures is
+neither held against it nor for it, and the points beside have their say in the verdict: 0.07 dB on the façades and 0.04 on the shot for that
+alone, without learning anything again.
+
+PSNR of the whole picture, and of what covers and uncovers; Optical Flow raw:
+
+| | EchoFG | OccFGv2 | OccFGv3 | VFG, medium | RIFE at full size |
+|---|---|---|---|---|---|
+| the façades, 1080p | 28.91 / 23.35 | 30.26 / 24.96 | **38.49 / 35.87** | 38.34 / 35.91 | 37.60 / 32.19 |
+| the tracking shot, 1080p | 36.55 / 30.86 | 37.78 / 32.70 | **37.89 / 32.86** | 37.70 / 32.83 | 37.81 / 33.88 |
+| the bench's film, 1080p | 38.37 / 31.96 | 38.64 / 32.33 | **38.63 / 32.31** | 38.85 / 32.64 | 38.84 / 32.81 |
+| the façades, 4K, two stretches | 33.49 / 28.87 | 34.89 / 30.95 | **40.88 / 40.87** | 40.42 / 40.38 | |
+| the tracking shot, 4K, two stretches | 36.14 / 33.29 | 38.39 / 36.23 | **38.56 / 36.47** | 38.30 / 36.22 | |
+| the tracking shot in HDR (10-bit codes) | 39.95 / 34.40 | 41.17 / 36.23 | **41.27 / 36.43** | 41.23 / 36.71 | |
+| the tracking shot, one picture in four, at 1/4, 2/4, 3/4 | 33.01, 31.33, 32.55 | 33.91, 32.30, 33.51 | **33.92, 32.33, 33.68** | 33.86, 32.35, 33.59 | |
+
+(4K: the same shots enlarged by a Lanczos filter.)
+
+GPU a picture, RTX 4060, on the tracking shot: 3.5 ms at 1080p, 4.1 at 4K, against 2.8 and 5.3 for OccFGv2 in the same runs, 4.5 and 6.2 for VFG;
+with three to make between two, 3.9 for the first and 2.2 for each after it, OccFGv2 3.8 and 2.6. On EchoStorm's vectors, 37.81 / 32.67 on the shot, OccFGv2 37.54 / 32.49. `--fgpasses`
+says what each pass takes; at 1080p: the contest 0.84 ms (trying 0.41, settling 0.37), the network 1.17 (its convolutions 0.92), the points 0.42 and their smoothing 0.20, the drawing 0.20, the pictures reduced and the vectors 0.2.
+
+**What it learned from** (`occ_flow/windows.py`, `scenes.py`, `train.py`). 10,500 moments of 175 films, five pictures in a row of 768 x 768
+pixels, half of them where it moves most and a quarter against an edge of the film, with the vectors the filter would have; and 1,600 scenes made up of
+façades, bricks, blinds, railings, pieces of film and titles, each moving by a known amount. The three films above are not among them. Nearly half of
+the films' moments are left out: the picture hidden is not where its time says, a film that holds a picture twice or a camera that starts, and
+teaches that a motion is not what it is. An extract counts by what the contest alone leaves to do: with every one counted alike the few hopeless ones drowned the
+rest, and ordinary film came out worse than before learning.
+
+**What did not help.** A network of seven times the size; a stage of convolutions at 4 pixels (0.02 dB or less); two hidden
+layers in each rule; counting what covers and uncovers four times as much, or large errors by their square; asking each picture its own motion over a larger
+window, with the colours for guide; Optical Flow on pictures eight times smaller, or every motion of a grid tried on them, offered to the contest: what
+they find that is wrong costs more than what they find. Told the truth, the best of the motions already weighed would make 41.9 / 37.7 on the
+tracking shot: they are there, and it is the choice between them, where nothing can be matched, that is left to gain. RIFE makes it better, by
+forty times the work.
+
+### OccFGv3 with RIFE's motion (`--fggens occ3,occ3rife`, 31 December 2026)
+
+**What there was to gain.** Half-size RIFE's own picture against OccFGv3's, then the better of the two by the truth in blocks of 8,
+and their mean, whole picture and occlusions (the network's own run, all pairs):
+
+| | OccFGv3 | RIFE at half size | their mean | the better of the two |
+|---|---|---|---|---|
+| the façades | 38.70 / 35.93 | 33.12 / 30.69 | 36.48 / 34.28 | 39.58 / 37.42 |
+| the tracking shot | 37.91 / 32.85 | 37.02 / 32.99 | 38.01 / 33.73 | 39.04 / 34.91 |
+| the bench's film | 38.66 / 32.29 | 38.68 / 32.41 | 38.99 / 32.79 | 39.57 / 33.56 |
+
+**How.** RIFE's motion is found at half the size of a 1080p picture, a quarter of a 4K one, which is the lattice OccFGv3 weighs its points
+on. A cell weighs 28 motions for 26, RIFE's as each picture sees it; a point 13 for 10, those two and RIFE's pair as it is. Every motion is told
+four things more: how far it is from RIFE's on each side, which picture RIFE would take, and whether it is RIFE's. The two rules alone are trained
+again, 32 facts each for 28, from where OccFGv3's stand, 5,000 steps, on RIFE's motion for two of the ways to hide a picture in each of the windows
+(`windows.py rife`: 45 GB). Nothing in the contest changes: it is held as the picture is drawn, while RIFE is still at work.
+
+| | OccFGv3 | OccFGv2 + RIFE | OccFGv3 + RIFE |
+|---|---|---|---|
+| the façades, 1080p | 38.49 / 35.87 | 32.72 / 28.62 | **38.81 / 36.59** |
+| the tracking shot, 1080p | 37.89 / 32.86 | 38.12 / 33.75 | **38.25 / 33.81** |
+| the bench's film, 1080p | 38.63 / 32.31 | **38.98 / 32.62** | 38.94 / 32.61 |
+| the façades, 4K, two stretches | 40.88 / 40.87 | 35.92 / 32.68 | **40.90 / 41.23** |
+| the tracking shot, 4K, two stretches | 38.56 / 36.47 | 38.41 / 36.46 | **38.86 / 36.96** |
+| the tracking shot in HDR (10-bit codes) | 41.27 / 36.43 | 41.55 / 37.46 | **41.67 / 37.55** |
+| the tracking shot, one picture in four, at 1/4, 2/4, 3/4 | 33.92, 32.33, 33.68 | 34.20, 32.78, 33.78 | **34.41, 32.79, 33.92** |
+| GPU a picture, 1080p, 4K | 3.5, 4.1 ms | 14.5, 18.1 ms | 14.4, 15.4 ms |
+
+(OccFGv2 + RIFE at 4K is on two stretches of 27 pictures here, not December's.) On the bench's film the two are level, 0.04 dB apart. Of the 14.4 ms at 1080p, 10.7 are RIFE's on its own queue, and 3.7 all there is to do when
+the refresh comes; 2.7 for a second picture of the pair. RIFE nearly agrees with the motion all round most points, and those are left as OccFGv3 leaves
+them: 1.5 pixels of leeway costs 0.01 dB and saves 0.6 ms.
+
+**What did not help.** Training the whole network again with RIFE's motion before its eyes, 3,000 steps: 0.04 dB at the most, for a second set of layers in
+the filter. Rules of a third to three quarters more units: 0.01 dB.
+
+Seen: a hand that sweeps a table, torn by OccFGv3, comes out whole; what a leg uncovers has less of a ghost. Where RIFE drops a thin moving thing, a
+foot behind the other, the frame has it fainter than OccFGv3's now and then.
+
 ## 3. What each needs, and what may be shipped
 
 | Generator | API | Its runtime | Ships with the filter? |
@@ -1053,9 +1156,10 @@ the same number of pictures between every two (`xefgSwapChainSetNumInterpolatedF
 RTX 4060 takes one; and on the frame generation branch, where it was built in as the last step,
 its pacer left out one picture of each pair on NVIDIA, which one depending on the phase.
 
-**The hiccups' interpolated frame** (*Otherwise, an interpolated frame (VFG, else EchoFG)*, the
+**The hiccups' interpolated frame** (*Otherwise, an interpolated frame (VFG, else OccFGv3)*, the
 Presentation tab) has been NVIDIA VFG's since 7 December 2026, with the frame generation off as
-well, and EchoFG's where VFG cannot run or has no time for a refresh; the manual's *NVIDIA VFG's,
+well, and where VFG cannot run or has no time for a refresh EchoFG's, OccFGv2's from 3.6 and OccFGv3's
+since 3.9, EchoFG's still where that has none; the manual's *NVIDIA VFG's,
 since December 2026* says how that is decided before the first hiccup, and what it measured.
 
 ## Not measured yet

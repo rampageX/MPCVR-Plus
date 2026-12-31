@@ -1,12 +1,10 @@
 # OSD Plus (rampageX fork)
 
-## Version 1.0.18 (MPCVR-Plus 3.8.1)
+## Version 1.0.19 (MPCVR-Plus 3.9)
 
-Integrates MPCVR-Plus 3.8.1 (`2c3ee4a8e1da18b00ec9836cd2cdeb26a448554e`), upstream build 3064.
-Includes VFG compatibility detection, cadence and timing fixes, and clearer statistics.
-Fixes dark settings group boxes repainting with light-theme colours when enabled.
-Optional RIFE runtime files remain unchanged from 3.8 and are not bundled.
-Retains OSD Plus audio telemetry including DTS 96/24, hardware sampling and dark settings.
+Integrates MPCVR-Plus 3.9 (`22e9ecfc6e60879f23e080d97d0d5284d084bf7b`).
+Adds upstream OccFGv3 and OccFGv3 + RIFE, replacing OccFGv2 variants.
+Retains OSD Plus audio telemetry including DTS 96/24, hardware sampling and the dark settings group-box repaint fix.
 
 ## Branches and upstream updates
 

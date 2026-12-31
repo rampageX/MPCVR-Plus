@@ -121,19 +121,21 @@ between two:
 - **NVIDIA VFG**, the Video Frame Generation of NVIDIA's Video Effects SDK (RTX 40 and
   later): 38.85 dB at 1080p and 39.14 dB at 4K on the bench, against EchoFG's 38.37 dB at
   1080p.
-- **OccFGv2**, EchoFG with passes of our own, which keep what moves from leaving a trail on what
-  it uncovers: 38.64 dB on the same bench, 2.9 ms a picture at 1080p on an RTX 4060.
+- **OccFGv3**, motions of our own and a small network to weigh them, on any card: as good as VFG, and
+  façades of windows all alike not torn (38.49 dB on a flight over a city, VFG 38.34, EchoFG 28.91);
+  3.5 ms a picture at 1080p on an RTX 4060, 4.1 at 4K.
 - **EchoFG**, a port of EchoStorm's frame interpolation: the cheapest, 0.5 ms a picture there.
-- Too slow for the GPU, VFG gives way to OccFGv2, and OccFGv2 to EchoFG.
+- Too slow for the GPU, VFG gives way to OccFGv3, and OccFGv3 to EchoFG.
 - **How many** is yours to choose: one for every refresh; two, three or four times the film, on
   a fast screen that stays at its own rate; or a rate the screen is switched to.
 - **RIFE** (Practical-RIFE 4.26), from a zip of its own, optionally on NVIDIA's TensorRT for
   RTX: 39.21 dB at 4K, for GPUs well above an RTX 4060. Where it falls behind, EchoFG takes over.
-- **OccFGv2 + RIFE**, with the same zip: RIFE finds the motion on a smaller picture and OccFGv2
-  makes the frame. The best of the bench at 1080p (38.98 dB, 14.6 ms) and at 4K (39.26 dB, 17.4 ms).
-  A motion that comes too late is left out, and OccFGv2 goes on alone.
+- **OccFGv3 + RIFE**, with the same zip: RIFE finds the motion on a smaller picture and OccFGv3
+  makes the frame. The best of the bench: a fast hand comes out whole (38.25 dB on a tracking shot, OccFGv3
+  37.89, VFG 37.70) and façades hold; 14.4 ms a picture at 1080p, 15.4 at 4K. A motion that comes too late is left out,
+  and OccFGv3 goes on alone.
 - The motion is measured once a picture by Optical Flow for everything that wants it
-  (DLSS 5 NR, DLSS SR, the DLAA, EchoFG and OccFGv2), with a list for each step. Edge Aegis (Veyra's)
+  (DLSS 5 NR, DLSS SR, the DLAA, EchoFG and OccFGv3), with a list for each step. Edge Aegis (Veyra's)
   mends the vectors at the edges of what moves.
 
 ### Frame pacing
@@ -144,7 +146,7 @@ between two:
   its own time, through three buffers instead of two. A chain too heavy for the film's rate
   leaves the next picture out instead of freezing.
 - **The 60Hz hiccup** of a 23.976 fps film is put on a scene change, or replaced by a
-  picture made between the two (VFG, else OccFGv2, else EchoFG).
+  picture made between the two (VFG, else OccFGv3, else EchoFG).
 - **Windows workarounds**: the stutter after 30 to 55 minutes at 23.976 Hz in fullscreen
   (the swap chain is rebuilt), and irregular motion in a window when nothing else moves on
   the desktop (Windows' compositor is kept composing).
@@ -195,7 +197,7 @@ what was not found. The Win32 filter has none of DLSS, VFG or RIFE.
 | DLSS 5 NR | `nvngx_dlssnr.dll`, and `dlss\nvngx.dll` from the filter's zip | `dlss\` beside the filter, or where the *DLL* field says | NVIDIA publishes no download of it: it comes only inside the games that use DLSS 5, under their licence. Copies posted elsewhere on the web are not NVIDIA's | NVIDIA's, not redistributable |
 | NVIDIA VFG (*Pictures made by*) | `NVVideoEffects.dll`, `nvVFXVideoFrameGeneration.dll`, `NVCVImage.dll`, `nvngxruntime.dll`, `cudart64_12.dll`: 5 of the 19 files of the package's `nvvfx\libs`, 211 MB. RTX 40 and later | A folder `nvidia-vfx` beside the filter | NVIDIA's package index, no account: [pypi.nvidia.com/nvidia-vfx](https://pypi.nvidia.com/nvidia-vfx/), `nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl` (436 MB). A `.whl` is a zip: its folder `nvvfx\libs` holds them | NVIDIA's licences, in the `.whl`'s `nvidia_vfx-0.2.0.0.dist-info\licenses` |
 | The Visual C++ runtime, for NVIDIA VFG | `msvcp140.dll`, `vcruntime140.dll` | Installed in Windows; most PCs have it | Microsoft's Visual C++ Redistributable: [vc_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe) | Microsoft's |
-| RIFE, OccFGv2 + RIFE | The folder `RIFE`: `onnxruntime.dll`, `DirectML.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `rife_v4.26_fp16_flow.onnx` | Beside the filter | `MPCVR-Plus-RIFE-<version>.zip`, beside the filter's `MPCVR-Plus-<version>.zip` on this project's release page (`build_mpcvr.cmd` makes it as `MpcVideoRenderer-RIFE-<build>.zip`) | Their licences, in the folder |
+| RIFE, OccFGv3 + RIFE | The folder `RIFE`: `onnxruntime.dll`, `DirectML.dll`, `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`, `rife_v4.26_fp16_flow.onnx` | Beside the filter | `MPCVR-Plus-RIFE-<version>.zip`, beside the filter's `MPCVR-Plus-<version>.zip` on this project's release page (`build_mpcvr.cmd` makes it as `MpcVideoRenderer-RIFE-<build>.zip`) | Their licences, in the folder |
 | Both on TensorRT for RTX (optional) | `onnxruntime_providers_nv_tensorrt_rtx.dll`, `tensorrt_rtx_1_8.dll`, `tensorrt_onnxparser_rtx_1_8.dll`, `cudart64_12.dll`: 4 of the package's, 192 MB; its `tensorrt_plugins.dll` and its Python files are not needed, and the whole folder works as well. RTX 30 and later | A folder `onnxruntime_ep_nv_tensorrt_rtx` in `RIFE` | [pypi.org](https://pypi.org/project/onnxruntime-ep-nv-tensorrt-rtx-cu12/#files), no account: `onnxruntime_ep_nv_tensorrt_rtx_cu12-0.5.1-py3-none-win_amd64.whl` (105 MB), the version tested. Its folder `onnxruntime_ep_nv_tensorrt_rtx` is the one | NVIDIA's [TensorRT for RTX licence](https://docs.nvidia.com/deeplearning/tensorrt-rtx/latest/reference/sla.html); the plugin Apache 2.0 |
 
 ### What the folder looks like with every feature
@@ -221,7 +223,7 @@ C:\Program Files\MPC-HC\
     │   ├── nvVFXVideoFrameGeneration.dll
     │   └── NVVideoEffects.dll
     │
-    └── RIFE\                                          the RIFE zip: RIFE, and OccFGv2 + RIFE
+    └── RIFE\                                          the RIFE zip: RIFE, OccFGv3 + RIFE
         ├── DirectML.dll
         ├── msvcp140.dll
         ├── onnxruntime.dll

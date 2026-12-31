@@ -482,15 +482,15 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	}
 
 	// Why the pictures made are not those of the generator first asked for, in brackets: each reason a
-	// few words the frame maker gives (VfgWhyNot, RifeWhyNot), VFG's and then OccFGv2's or RIFE's.
+	// few words the frame maker gives (VfgWhyNot, RifeWhyNot), VFG's and then RIFE's or OccFGv3's.
 	const auto WhyNot = [&]() {
 		std::wstring why = m_FrameMaker.VfgWhyNot();
 		const auto Add = [&why](const std::wstring& more) {
 			why += (why.empty() || more.empty() ? L"" : L", ") + more;
 		};
 		Add(m_FrameMaker.RifeWhyNot());
-		if (!m_FrameMaker.MakesVfg() && m_FrameMaker.SteppedOffOcc()) {
-			Add(L"OccFGv2 too slow");
+		if (!m_FrameMaker.MakesVfg() && m_FrameMaker.SteppedOffOwn()) {
+			Add(std::format(L"{} too slow", CFrameMaker::NameOf(m_FrameMaker.OwnWanted())));
 		}
 		return why.empty() ? why : L" (" + why + L")";
 	};
@@ -506,9 +506,9 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	if (cadenceSlips != CADENCE_SLIPS_Off && (m_PresentSchedule.SlipsPlaced() || Ms(CGpuStageTimes::Cadence) >= 0)) {
 		Step(L"Cadence", L"scene change detector", Ms(CGpuStageTimes::Cadence));
 		if (cadenceSlips == CADENCE_SLIPS_OnCutOrMade) {
-			// VFG with its model, and the one asked for where that is too slow here; OccFGv2 until the
+			// VFG with its model, and the one asked for where that is too slow here; OccFGv3 until the
 			// model is loaded, and for good where it cannot be or the low one is too slow too; EchoFG
-			// where OccFGv2 is as well.
+			// where OccFGv3 is as well.
 			const bool bVfg = m_FrameMaker.MakesVfg();
 			std::wstring text = L"one frame per hiccup";
 			if (m_FrameMaker.Failed()) {
@@ -549,7 +549,7 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 			m_PresentSchedule.FramesMade(), m_PresentSchedule.FramesAtCut(), m_PresentSchedule.FramesNotMade() + m_PresentSchedule.FramesLate()),
 			-1, Time::Aside);
 		// What RIFE runs on and what one of its pictures takes on its own queue, and of the pictures to
-		// make since it started, those it made in time: OccFGv2 without its motion makes the others, or
+		// make since it started, those it made in time: OccFGv3 without its motion makes the others, or
 		// EchoFG.
 		if (bRife && m_FrameMaker.RifeReady()) {
 			Line(L"    RIFE", std::format(L"{}, {} of {} in time", m_FrameMaker.RifeEngine(), m_FrameMaker.RifeTaken(), m_FrameMaker.RifeFrames()),
