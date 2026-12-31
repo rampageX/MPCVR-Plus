@@ -1,9 +1,9 @@
 {
-  "tag": "osd-v1.0.18",
+  "tag": "osd-v1.0.19",
   "publication_revision": 1,
-  "title": "MPCVR-Plus OSD v1.0.18 (3.8.1)",
-  "source_commit": "2b57e096da5f7030e95b4be6c9cca5a40a99ffe1",
-  "build_run": 52574895219,
-  "artifact_name": "MPCVR-Plus-OSD-2b57e096da5f7030e95b4be6c9cca5a40a99ffe1",
-  "asset_name": "MPCVR-Plus-OSD-v1.0.18.zip"
+  "title": "MPCVR-Plus OSD v1.0.19 (3.9)",
+  "source_commit": "1648414565a4fb0e80afdace5732b2f85c459de9",
+  "build_run": 52961060036,
+  "artifact_name": "MPCVR-Plus-OSD-1648414565a4fb0e80afdace5732b2f85c459de9",
+  "asset_name": "MPCVR-Plus-OSD-v1.0.19.zip"
 }
