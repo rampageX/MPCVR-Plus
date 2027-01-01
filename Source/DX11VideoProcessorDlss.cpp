@@ -131,23 +131,26 @@ void CDX11VideoProcessor::WatchNRWorkingSize()
 	if (!NRSizeWatched() || !(m_tracePasses & CPacingTrace::DlssNR) || m_pFilter->m_filterState != State_Running) {
 		return;
 	}
-	if (const double ms = m_NRSpan.Read(m_pDeviceContext); ms > 0) {
-		m_dNRSpanMs = ms;
-	}
 	const double frameMs = NRFrameMs();
 	double madeMs = 0;
 	if (FgEvery() > 0 && m_dRefreshPeriodMs > 0) {
 		// The pictures made are the GPU's too, once what one takes is known and a generator too slow
 		// for the screen has been left (FgJudge).
-		if (m_FrameMaker.TimedCount() < (m_FrameMaker.MakesVfg() ? 9 : 3)) {
+		const bool bTimed = m_FrameMaker.TimedCount() >= (m_FrameMaker.MakesVfg() ? 9 : 3);
+		// Not waited for where none has the time to be made, a second of the film on end: the size of the
+		// network was then never looked at, and the film went on at 22 pictures a second with no frame between
+		// them (DLSS 5 NR at 1920x800 with Neural Deblock and FSRCNNX 16, the RTX 4060 held to 1100 MHz).
+		if (!bTimed && m_fgShortRun < 24) {
 			return;
 		}
-		madeMs = FgMadeAPicture(frameMs) * m_FrameMaker.MadeMs();
+		madeMs = FgMadeAPicture(frameMs) * (bTimed ? m_FrameMaker.MadeMs() : std::min(m_FrameMaker.MadeMs(), m_dRefreshPeriodMs / 2));
 	}
 	const unsigned lost = m_PresentSchedule.DroppedCount() + (unsigned)m_pFilter->m_DrawStats.m_dropped;
 	if (m_NRWorkingSize.SetFilm((UINT)m_DlssNRPictureSize.cx, (UINT)m_DlssNRPictureSize.cy, frameMs, true)
-			|| m_NRWorkingSize.Add(m_dNRSpanMs, m_DlssNR.LastTiming().gpuMs, madeMs, lost)) {
+			|| m_NRWorkingSize.Add(m_dNRSpanMs, m_DlssNR.LastTiming().gpuMs, madeMs, lost, m_fgShortPictures)) {
 		m_bNRResize = true;
+		FgCountAgain();   // what came short did behind a larger network
+		m_fgCatchUp.Reset();
 	}
 }
 
@@ -1167,13 +1170,13 @@ bool CDX11VideoProcessor::VPSuperResAllowed(const int depth) const
 // resizing, nor DLSS SR: both start from the source's own size.
 CSize CDX11VideoProcessor::VPConvertTexSize() const
 {
-	CSize size((int)m_srcRectWidth, (int)m_srcRectHeight);
+	CSize size = VPOutputSourceSize();
 	const UINT64 pixels = (UINT64)m_srcRectWidth * m_srcRectHeight;
 	const bool bShadersResize = !m_bVPScaling && !m_bDlssSRActive && !(m_bDlssNRActive && !m_bDlssNRAfterUpscale);
 	if (m_bVPUseRTXVideoHDR && bShadersResize && pixels && pixels < kRtxHdrMinPixels) {
 		const double scale = std::sqrt((double)kRtxHdrMinPixels / (double)pixels);
-		size.cx = (int)std::ceil(m_srcRectWidth * scale);
-		size.cy = (int)std::ceil(m_srcRectHeight * scale);
+		size.cx = (int)std::ceil(size.cx * scale);
+		size.cy = (int)std::ceil(size.cy * scale);
 	}
 	return size;
 }
@@ -1393,8 +1396,10 @@ bool CDX11VideoProcessor::UpdateDlssNRTextures()
 		// Sizing from the window made the guard below reject every frame
 		// whenever the video did not fill it exactly, which read as "ticking
 		// the box turns DLSS off".
-		const UINT w = m_bDlssNRAfterUpscale ? (UINT)m_renderRect.Width()  : (UINT)m_srcRectWidth;
-		const UINT h = m_bDlssNRAfterUpscale ? (UINT)m_renderRect.Height() : (UINT)m_srcRectHeight;
+		// The processor has turned the picture by then, the shaders turn it as they resize it.
+		const CSize source = m_D3D11VP.IsReady() ? VPOutputSourceSize() : CSize(m_srcRectWidth, m_srcRectHeight);
+		const UINT w = m_bDlssNRAfterUpscale ? (UINT)m_renderRect.Width()  : (UINT)source.cx;
+		const UINT h = m_bDlssNRAfterUpscale ? (UINT)m_renderRect.Height() : (UINT)source.cy;
 		if (!w || !h) {
 			ReleaseDlssNRTextures(true);
 			return false;

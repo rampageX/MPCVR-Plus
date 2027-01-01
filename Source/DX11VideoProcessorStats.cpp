@@ -343,8 +343,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 	{
 		// From the size the shaders receive: the source's, or what the processor left
 		// where it enlarged a small picture for RTX Video HDR (the Processor step says so).
-		const UINT fromW = m_bVPPreEnlarged ? m_TexConvertOutput.desc.Width : m_srcRectWidth;
-		const UINT fromH = m_bVPPreEnlarged ? m_TexConvertOutput.desc.Height : m_srcRectHeight;
+		// As the film has it, before it is turned.
+		const CSize from = m_bVPPreEnlarged ? VPConvertTexSize() : VPOutputSourceSize();
+		const UINT fromW = PictureOnItsSide() ? from.cy : from.cx;
+		const UINT fromH = PictureOnItsSide() ? from.cx : from.cy;
 		std::wstring text = m_iRotation
 			? std::format(L"{}x{} r{}°> {}x{}", fromW, fromH, m_iRotation, dstW, dstH)
 			: std::format(L"{}x{} -> {}x{}", fromW, fromH, dstW, dstH);
@@ -515,6 +517,9 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 				text = L"no frame per hiccup (needs Direct3D 11.1)";
 			} else if (bVfg) {
 				text += L", " + m_FrameMaker.VfgStatus();
+				if (const unsigned missed = m_FrameMaker.VfgMissed()) {
+					text += std::format(L", {} failed ({})", missed, m_FrameMaker.VfgError());
+				}
 			} else {
 				text += WhyNot();
 			}
@@ -548,6 +553,10 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		Line(L"    pictures", std::format(L"{} made, {} at cuts, {} too late",
 			m_PresentSchedule.FramesMade(), m_PresentSchedule.FramesAtCut(), m_PresentSchedule.FramesNotMade() + m_PresentSchedule.FramesLate()),
 			-1, Time::Aside);
+		// Those VFG failed on, OccFGv3 or EchoFG making them on the spot: counted in the pictures made.
+		if (const unsigned missed = m_FrameMaker.MakesVfg() ? m_FrameMaker.VfgMissed() : 0) {
+			Line(L"    VFG", std::format(L"{} failed ({}), made by {}", missed, m_FrameMaker.VfgError(), m_FrameMaker.OwnName()), -1, Time::Aside);
+		}
 		// What RIFE runs on and what one of its pictures takes on its own queue, and of the pictures to
 		// make since it started, those it made in time: OccFGv3 without its motion makes the others, or
 		// EchoFG.
@@ -559,6 +568,8 @@ std::wstring CDX11VideoProcessor::GetStatsText()
 		if (screen.askedHz > 0) {
 			Line(L"    screen", std::format(L"{:.0f} Hz, the player asked for {} Hz", hz, screen.askedHz), -1, Time::Aside);
 		}
+	} else if (FgStopped() && FgAsked() > 0) {
+		Line(L"  Frame gen", std::format(L"off ({} too slow)", m_FrameMaker.OwnName()), -1.0, Time::Aside);
 	} else if (const int asked = FgAsked(); asked > 0 && FgNothingBetween(asked)) {
 		// Asked for, and no refresh between two pictures: the screen at the film's own rate. Said,
 		// since nothing else on the screen does.

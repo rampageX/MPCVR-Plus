@@ -392,7 +392,13 @@ picture or a setting does, so that the size cannot swing. Played on the times of
 one in one, some 30 to 40 pictures lost on the way, and leaves a 1080p film whole. In MPC-HC, on another
 3840x2160 film whose chain takes less, it took 75 % in 1.4 s at 60 Hz and at 24 (70 % on an HDR one at 23.976): 12 to 15
 pictures went without the network on the way and none in the twenty seconds after, where 100 % held by hand
-lost 92 of 379. What the card takes for a pixel
+lost 92 of 379.
+With the frame generation on, a film far behind loses none of its own pictures: it loses the made ones. So
+since 3.9.3 a picture that came short of a made frame counts as well, more than one in eight of them, and the
+size is then the one the times give. DLSS 5 NR with Neural Deblock and FSRCNNX 16 AR, the frames VFG's, a 24 fps
+film at 60Hz on a 4K screen: with the clock of the RTX 4060 held to 1700 MHz, 39 frames a second and none in
+time at 100 %, 60 at 60 % since; held to 1100, an RTX 3050's pace, 22 a second and no frame made at all, 60 at
+50 %, the frames EchoFG's. What the card takes for a pixel
 is kept while the player is open, and the size with the film's own: the next film of that size starts at it.
 Without render ahead Auto is 100 %. The statistics say `55 % (2112x1188), Auto`, and the pacing trace notes each
 change.
@@ -1620,6 +1626,35 @@ own: 0.3 ms more a picture on a 4K film, nothing the statistics show on a 1080p 
 `MPCVR_VP_CHROMA_PLACE=0` in the player's environment leaves the driver to it, and `vp444_probe --place`
 shows where a driver puts the chroma and whether it is brought back.
 
+**A picture the player turns.** A film a telephone took upright is a picture on its side with an angle beside
+it, which the player gives the renderer. Until 3.9.3 the processor turned it, and NVIDIA's does it badly. A
+picture in AYUV, which is what the chroma replacement hands it of an 8-bit film, comes out broken up into
+stripes: found by rampageX on an RTX 4080 (pull request 13), and the same on an RTX 4060. And it puts the
+chroma of a 4:2:0 one elsewhere than unturned, so that the chroma moved for it went the wrong way. So on an
+NVIDIA card the processor is now given the picture unturned, and what it writes is turned by a copy, as
+rampageX's fix has it for AYUV: RTX Video HDR and the rest see an upright picture, and the turn costs nothing
+of the sharpness.
+
+Two other losses went with it, on any card. A picture on its side that the shaders resize after the processor
+was squeezed into a texture lying as the source does, then enlarged from there; and the shaders turning and
+resizing at once did it one way only, the other left to the nearest pixel. `playback_test --rotate` shows the
+same still picture at 0, 90, 180 and 270 degrees through each path, and compares it with the picture unturned
+on that path and turned after (8 bits, the RTX 4060, at 90 degrees, in dB; 99.99 is the same to the bit):
+
+| Path | Shown at | Until 3.9.3 | Since |
+|---|---|---|---|
+| the processor, which resizes | its own size | 46.7 | 99.99 |
+| | 1.5 times it | 46.7 | 99.99 |
+| the processor, the shaders resizing | its own size | 41.3 | 99.99 |
+| | 1.5 times it | 42.0 | 66.9 |
+| | 0.6 times it | 44.0 | 66.4 |
+| the processor, the chroma replaced | its own size | 7.4 | 99.99 |
+| the shaders alone | 1.5 times it | 44.3 | 66.8 |
+| | 0.6 times it | 40.1 | 66.5 |
+
+Cb and Cr of the processor's own conversion, against the film's: 45.0 to 49.1 dB turned, and now the 54.9 of a
+picture that is not. Direct3D 9 is as upstream has it.
+
 The processor keeps the picture, so what only it can do keeps applying, with one change each
 way (`tools/dlssnr_probe` `vp444_probe`, which measures how much enabling an extension changes
 the picture, in 8-bit levels):
@@ -2844,6 +2879,12 @@ What it cannot do:
   a picture -- shows what it can, 18.3 pictures a second with 228 of 843 left out undrawn,
   and stays with the sound: on the screen 12 ms after its time, where it had been 288 ms.
   *dropped* in the statistics counts both kinds.
+- **A picture already given up is not drawn** where the GPU is still at the one before
+  (`LeaveUndrawn`, since 3.9.3). Drawn all the same, for what keeps a history of the film, it is
+  what kept the GPU behind. A 60 fps film whose pictures took 24 ms, on the RTX 4060 held to
+  600 MHz, showed 15 of them a second, one for up to 217 ms, and the GPU drew the others for nothing;
+  it shows 40 since, none for more than 33 ms. At 75 ms a picture, 7 a second and up to 233 ms
+  became 12 and 83.
 - **It needs the flip model.** The *Discard* swap effect keeps no account of the refreshes,
   and the statistics then say `not scheduled (Swap effect: Discard)`; pictures are presented
   as before. An HDR picture is presented with the flip model whatever the setting says.
@@ -3289,7 +3330,10 @@ for step its model down too, and two of the last four OccFGv3 has none for leave
 picture's size, the setting or the film changes: two in a row until 3.8.1, which a GPU that missed
 every other one never came to. And where drawing a picture and making the one before it plainly take
 longer than a hiccup leaves -- 56 ms at 23.976 fps on 60Hz, two seconds of pictures in a row -- EchoFG,
-in half the time, comes without waiting for one to be lost (`CadenceJudgeOwn`). OccFGv3, or EchoFG in its
+in half the time, comes without waiting for one to be lost (`CadenceJudgeOwn`). Where EchoFG has no time
+either for eight of them in a row, none is asked for any more (since 3.9.3), as with the box unticked, until
+the setting, the film or the picture's size changes, or the GPU has more time again (*A generator that cannot
+keep up*). OccFGv3, or EchoFG in its
 place, is timed three times on frames not shown, its median the time, then up to nine over the seconds after
 (`CadenceTimeUnseen`), and once more after a hiccup refused on it: the first frame either makes is made cold, and
 EchoFG's first, alone, once took 71.1 ms of GPU at 1280x720 where the films after it in the same
@@ -3553,20 +3597,31 @@ on 120 lines of the 1080p film 36.12 dB with the low model and 36.31 with the me
 and 34.84.
 
 **Its runtime is NVIDIA's** and never comes with the filter. It is NVIDIA's Video Effects SDK, as
-**It takes an RTX 40 or a later one**: its shaders are compiled for those two generations alone. The
-filter asks CUDA what the GPU is before it loads anything (`CVfgGenerator::TakesGpu`, since 3.8.1): on
-an RTX 30 it once loaded the whole runtime, was refused with an error of no meaning, -1999, and kept
-CUDA's memory for the film. The statistics now say `no VFG compatible GPU` where the GPU is not one,
-runtime or not, `VFG runtime not detected` where only that is missing, or `VFG failed to load` and the
-error's number, the pacing trace having the call that failed; and the settings page's *Installed
-libraries* say `GPU not compatible`. OccFGv3 makes the pictures then, or nothing under *NVIDIA VFG*, whose
-*Frame gen* line reads `off` and why.
-
 NVIDIA publishes it for Python: the `nvidia-vfx` package of `pypi.nvidia.com`, a zip whose
 `nvvfx\libs` folder holds it. Copy that folder's files into a folder `nvidia-vfx` beside the
 filter (the renderer also looks where NVIDIA's installer says it put the SDK, `NV_VIDEO_EFFECTS_PATH`).
-It is 64-bit only, and takes the GPUs NVIDIA has it take (RTX 40 and later). The tab's
-*Installed libraries* line says whether it is found.
+It is 64-bit only. The tab's *Installed libraries* line says whether it is found.
+
+**NVIDIA makes it for the RTX 40 and later**: its shaders are compiled for those two generations alone.
+On an older card the filter still tries it where the runtime is there, once until the player is closed,
+on a thread of its own while OccFGv3 makes the pictures: the runtime has the last word, not what the card
+says of itself, which is what 3.8.1 and 3.9 went by. Refused, the try has taken 0.34 s of that thread and
+leaves 145 MB of the player's memory taken until it is closed, none of the card's (`--tfgport` with
+`MPCVR_VFG_TEST=86,fail`: an RTX 30 imitated on the RTX 4060).
+
+What the statistics say where it does not run: `no VFG compatible GPU` on an older card, which has
+refused it or has no runtime; `VFG runtime not detected` where only that is missing; `VFG failed to load`
+and the error's number otherwise, the pacing trace having the call that failed. The settings page's
+*Installed libraries* say `GPU not compatible` in the first case. OccFGv3 makes the pictures then, or
+nothing under *NVIDIA VFG*, whose *Frame gen* line reads `off` and why.
+
+**A frame VFG fails on** once it runs is made by OccFGv3 on the spot, or by EchoFG, and nothing is
+missing on the screen. Until 3.9.3 nothing was said of it either: the statistics went on naming VFG, were
+every frame OccFGv3's. They now count them under *Frame gen*, with the last error's number: `VFG : 12
+failed (error -5), made by OccFGv3`; for the hiccups, on the Cadence step's *VFG* line. Where VFG fails on 240
+frames in a row (4 s of them for a 60 fps film at 120Hz), or on four hiccups' in a row, it is left for OccFGv3
+until the film or the setting changes, and the reason in brackets is `VFG error -5`. The pacing trace has
+the call that failed, for the first forty.
 
 **RIFE** is a network that makes the picture at any instant between two:
 Practical-RIFE's version 4.26 (by hzwer, MIT), as the vs-mlrt project exports it, run by ONNX
@@ -3586,8 +3641,10 @@ for GPUs well above the 4060.
   made 1349 of 2620 in time; 5 pictures had no time, and no frame was skipped or shown late. Behind
   DLSS SR it made 1353 of 2621, with 7 pictures that had no time, 4 frames skipped and 2 shown late,
   where EchoFG alone had none.
-- **Where it cannot keep up it is left for EchoFG**: of 240 pictures to make, fewer than one in eight
-  made in time, or more than one in 24 with no time even for EchoFG or skipped. Its queue takes the
+- **Where it cannot keep up it is left for EchoFG**: fewer than one picture in eight
+  made in time, or more than one in 24 with no time even for EchoFG or skipped, over four stretches of 60
+  pictures and a second at least, and in three of the four; and at once where one of its pictures takes
+  more than a film's picture and a half. Its queue takes the
   GPU from the renderer's own work, which its own time does not show, and a picture asked of it and
   not done by its refresh still holds the GPU while EchoFG makes it in its place. EchoFG then makes
   them all until the pictures' size changes, the statistics saying why. Kept to the end on the 4060,
@@ -3597,7 +3654,11 @@ for GPUs well above the 4060.
   and 4. Left after its first 240, it gave 4, 0 and 0 in the first, and 11, 1 and 1 in the second.
   What came short before it was ready is not held against it (since 3.9): chosen while a film plays,
   it is made and warmed up on the GPU the film is drawn by, some ten pictures suffer for it in that
-  second, and it was left for good 3 times of 5.
+  second, and it was left for good 3 times of 5. Nor is one thing that held the GPU up once (since 3.9.3).
+  Counted over 240 pictures on end, one wait of a tenth of a second at 120Hz was enough, and RIFE was left
+  for the whole film though 224 of the 240 were in time: with the DLAA cleaner on, the end of its own
+  loading holds a `Present` for 40 to 130 ms. Two runs of two lost it so on the RTX 4060, and none since,
+  nor with the GPU held up for a tenth of a second every ten.
 - **Its model** is in half floats, which the tensor cores take, with its end cut off: the network
   gives the motion it found to each picture and the mask that blends them, and the filter warps and
   blends the two pictures itself, in 32-bit floats, at the pictures' size. That gives back what half
@@ -3679,14 +3740,49 @@ no time left to be made before its refresh shows the drawn picture nearer it too
 **A generator that cannot keep up** is left for the next one down, VFG's model below the one asked
 for, to the low one, then OccFGv3, then EchoFG: when an interval's pictures take longer than
 nine tenths of it -- the high model above, known as soon as it is loaded -- or when one picture in
-eight had no time over some five seconds at 60Hz. One whose refresh had gone by before it could be
-asked for counts too (since 3.6): a GPU kept busy enough loses them all there, none was ever made short,
-and nothing was left for a cheaper one. At 4K, the GPU given 115 copies of a 4K picture with
-each of the film's (`MPCVR_GPU_STALL=1,115`), VFG's medium model gives way to the low one, to OccFGv3 and
-to EchoFG in 31 seconds; in MPC-HC with the clock of the RTX 4060 held to 550 MHz, and OccFGv2 in OccFGv3's place, in 14. EchoFG has no time either under those copies, and the film then loses one picture in five that
-it does not lose with the frame generation off. The statistics name the model that was too slow.
+eight had no time. One whose refresh had gone by before it could be asked for counts too (since 3.6): a GPU
+kept busy enough loses them all there, none was ever made short, and nothing was left for a cheaper one.
+
+The count (`CShortFrames`) is taken over four stretches of 60 pictures and a second at least, and the limit
+has to be passed in three of the four as well as in all, since 3.9.3: a GPU too slow for what is asked comes
+short in every one, and another program that held it up for a moment in one or two. Where more than half of them
+are short three stretches on end, EchoFG comes at once, without the steps between.
+
+**Where EchoFG has no time either, no picture is made any more** (since 3.9.3): the film goes on at its own
+cadence, its hiccups hidden where there is time for that, and the statistics say `off (EchoFG too slow)`. Until
+then the filter went on asking, for as long as the film lasted, for pictures that came late. On the RTX 4060
+held to 300 MHz, a 24 fps film at 60Hz so shows 11 pictures a second from the tenth second on, all but a few
+for 83 or 100 ms, where each stayed for anything from 17 to 117. They are asked for again with a setting applied,
+another film, another size on the screen, or a seek.
+
+**What was left comes back with the GPU's time** (`FgAskAgain`, since 3.9.3): VFG, its model, OccFGv3 and RIFE, and
+the made pictures themselves where there were none any more, once a picture of the film has been drawn in less than
+six tenths of the time it took, for ten seconds on end. The GPU had something else to do, and no longer has. Its clock
+held to 600 MHz for 16 s and let go, VFG was asked for again 10 s after. Seeks and this, three times a film at most.
+
+**A film that falls behind is brought back into step** (`CCatchUp`, since 3.9.3). A picture of the film holds the
+renderer for as long as it lasts, so that one late is followed by others, and nothing gave the time back: the
+frames waiting in the swap chain were each shown a refresh or two late, every interval lost its first, and a GPU
+with the time for all of them never made them. Where three intervals in a row come short, as many frames are left
+out as they are late by; or, those on time, one picture of the film, before anything is spent on it, the frames
+made across the gap in its place. Three times at most one after the other. And no frame is planned for before the
+GPU is done with the picture it waits for.
+
+A 1920x800 film at 24 fps, *Auto* and *Screen's own* at 60Hz on a 4K screen, sharpened by AMD CAS, the clock of the
+RTX 4060 held down; the pictures shown a second from the fifteenth second on (60 is all of them), and the longest any
+of them stays:
+
+| The RTX 4060 | What draws the film | 3.9 | 3.9.3 |
+|---|---|---|---|
+| at 1700 MHz | FSRCNNX 16 AR | 60, 17 ms | 60, 17 ms |
+| | the same with Neural Deblock and DLSS 5 NR at *Auto* | 39, 67 ms | 60, 17 ms |
+| at 1100 MHz, its memory slowed, an RTX 3050's pace | FSRCNNX 16 AR | 60, 17 ms | 60, 17 ms |
+| | the same with Neural Deblock and DLSS 5 NR at *Auto* | 22, 50 ms, none made | 60, 33 ms |
+| at 600 MHz, its memory slowed | FSRCNNX 16 AR, twice | 43 and 56, 50 ms | 60 and 60, 33 ms |
+| | the same, RIFE asked for | 19, 67 ms | 60, 17 ms |
+
 OccFGv3 is left for EchoFG by the count alone: where one picture in eight has no time, until the
-picture's size or the setting changes. One in twenty was enough for VFG until then, and the first
+picture's size or the setting changes. One in twenty was enough for VFG until 3.6, and the first
 picture of an interval had too little of it at 60Hz (below): VFG's medium model with its motion on
 800 lines, under FSRCNNX 16 AR and RTX Video HDR full screen at 4K, was given up after 8 s for the
 low one, 63 pictures of 241 short by 0.1 to 0.5 ms, and the high one took 15 s to go through the
@@ -4286,7 +4382,7 @@ See *Frame generation*. Direct3D 11 and render ahead.
 | Hide the cadence hiccup at a scene change | off | See *Cadence slips: on a scene cut, or a picture made between two*. The refresh a film at 23.976, 29.97 or 59.94 fps owes a screen at 60Hz every few seconds -- two pictures in a row held three refreshes at 23.976 -- waits for the next scene change, where it is not seen. It runs only where such hiccups come often: 23.976, 29.97 and 59.94 fps at 60Hz (and 120 or 144Hz), 23.976 fps on a 24Hz mode and 24 fps on 23.976Hz; elsewhere nothing is copied or measured and the statistics' *Hiccups* line says `none at this frame rate`. Called *Hide the 60Hz hiccup on scene changes* until December 2026. Registry `CadenceSlips` 1 |
 | Otherwise, an interpolated frame (VFG, else OccFGv3) | off | When no scene change comes in time, the refresh added shows a frame made between the two pictures: NVIDIA VFG's where it runs, with the Frame generation tab's *VFG model*, stepped down before the first hiccup where it has no time for a refresh, high to medium to low; OccFGv3's otherwise, and for a hiccup VFG has no time for, then EchoFG's where OccFGv3 has none either, on the motion *For EchoFG, OccFG* gives it. See *NVIDIA VFG's, since December 2026*. Needs the box above, and Direct3D feature level 11_1. Called *Otherwise, show an interpolated frame (EchoFG)* until December 2026. Registry `CadenceSlips` 2 |
 | Windows 23Hz stutter: rebuild the swap chain | on | See *A swap chain that starts skipping flips*. A bug of Windows' graphics kernel, which after a while at 23.976Hz holds every picture to 1/23 s: the swap chain is rebuilt when pictures ready in time are shown late. Unticked, the stutter stays as Windows leaves it. Registry `SwapChainRenew` |
-| Show statistics | off | The statistics over the picture; Ctrl+J in MPC-HC |
+| Show statistics | off | The statistics over the picture; Ctrl+J while a film plays. MPC-HC and MPC-BE have that key themselves, and keep it if it is given to something else there; in any other player the filter takes it, since January 2027, unless a preset or the HDR curve's tune has it |
 | Size | Fixed size | Whether the statistics keep their size or grow with the window. Out of the presets since December 2026, as the rest of this tab |
 | Video delay | 0 ms | See *A video delay, for a sound that arrives late*. Every picture shown that long after its time, −200 to +500 ms, to the nearest refresh. Applies as the slider is dragged |
 
@@ -4364,7 +4460,7 @@ returns the statistics as they are drawn on the picture, for tools that log them
 
 ## Reading the statistics
 
-The statistics (*Show statistics*, Ctrl+J in MPC-HC) follow a picture through the renderer:
+The statistics (*Show statistics*, or Ctrl+J) follow a picture through the renderer:
 what comes in, each step it goes through in the order the renderer takes them with what that
 step costs, then how it reaches the screen. A step that does not run has no line. The
 bench's account of a 1080p film at 25 fps in a 4K window on an HDR desktop, DLSS 5 NR and DLSS SR
@@ -4435,13 +4531,13 @@ steps work in.
 | Chroma | The chroma replacement: the shaders rebuild 4:2:0 or 4:2:2 colour with the Chroma upsampling method and hand the processor a 4:4:4 picture, a prescaler's time included |
 | Processor | The video processor converts the picture, its chroma too unless the step above took it. When it is the one resizing it does that in the same call, the step says `resizes`, and its time is the resizing's too: the Scaling step then has none of its own. RTX Video Super Resolution and RTX Video HDR run inside it and are in its time. The processor works on an engine of its own, which the timestamps around it once missed altogether -- 0.0 ms with Super Resolution and RTX Video HDR at 4K, of 21.6 for the picture; it is now timed from its call to its output being ready, 17.4 ms of 20.8 there |
 | Convert | The shaders convert the picture instead, with the chroma method named, a chroma prescaler's time included |
-| Motion | All the motion the chain stands on, on this one line: Optical Flow measured once for everything that wants it (*Optical Flow, once*), its size, who takes its vectors with the camera model (`camera`), the camera model proved (`camera, strict,`) and raw, and its time; and where the pictures made stand on motion of their own, NVIDIA VFG's and the lines it measures it on, or Optical Flow or EchoStorm measured on the pair EchoFG is given, with their size (and Edge Aegis when it runs). Under *Camera + raw, Edge Aegis* the measurement once says `camera and raw for EchoFG`, and the frame maker's merge `Edge Aegis for EchoFG`, timed as a pair's motion is; measured on the pair, `camera and raw, Edge Aegis`. Those on the pair are measured as the first picture of a pair is made, timed apart from it, and their time is here: with the frame generation they are measured once a picture of the film, as the stage is, and counted in the total; for a hiccup's interpolated frame, once in a while, and in brackets. VFG's is in its own time, under *Frame gen* |
+| Motion | All the motion the chain stands on, on this one line: Optical Flow measured once for everything that wants it (*Optical Flow, once*), its size, who takes its vectors with the camera model (`camera`), the camera model proved (`camera, strict,`) and raw, and its time; and where the pictures made stand on motion of their own, NVIDIA VFG's and the lines it measures it on, or Optical Flow or EchoStorm measured on the pair EchoFG is given, with their size (and Edge Aegis when it runs). VFG's as long as VFG makes them, though OccFGv3 make one in its place. Under *Camera + raw, Edge Aegis* the measurement once says `camera and raw for EchoFG`, and the frame maker's merge `Edge Aegis for EchoFG`, timed as a pair's motion is; measured on the pair, `camera and raw, Edge Aegis`. Those on the pair are measured as the first picture of a pair is made, timed apart from it, and their time is here: with the frame generation they are measured once a picture of the film, as the stage is, and counted in the total; for a hiccup's interpolated frame, once in a while, and in brackets. VFG's is in its own time, under *Frame gen* |
 | DLSS 5 NR | The network's style, preset and intensity, or why it is not running. *working* is the reduction and the composition at a working size below the picture's; *stabilizer* the stabilizer, on the motion measured once (*Motion*). The network runs on a Direct3D 12 device of its own and is timed there, by timestamps on its queue |
 | Scaling | From what size to what size, and what does it, with all it costs: the processor's second turn after DLSS 5 NR or the Picture cleaner, DLSS SR, or an mpv prescaler, each with the resize shader that finishes the job; under DLSS SR a *motion* line only when it was given no vectors, and why. `SuperResolution*` when the driver's Super Resolution runs, and `(No Super Resolution when chroma by shaders)` when it was asked for on a 4:4:4 picture. When the processor resized in its own step, a time here is only the resize shader copying the picture to its place -- a film with black bars, or one in a window -- and the line says `placed by the shaders`: 0.5 ms for a 2.39:1 film on a 4K screen, which is not Super Resolution's (that is in the processor's time). With *DLSS SR* ticked and not enlarging, a sub-line says why |
 | DLAA | *Apply DLAA Picture cleaner*: DLSS's DLAA, its preset and the size it runs at; its vectors are on the *Motion* step. Where it runs: before the *Scaling* step at the film's size, or after it at the size the picture is shown at; before DLSS 5 NR on the same side, or after it with *Run it after DLSS 5 NR*. Asked for and not running, it says why |
 | Finish | What runs at the size the picture is shown at: a correction, the tone mapping, the sharpening and its level, the player's shaders, the grain, the dither |
-| Cadence | With *Hide the cadence hiccup at a scene change*: the picture copied out of the back buffer and measured for a scene change, every picture while a hiccup may come. Under it, *VFG*, *OccFGv3* or *EchoFG* makes `one frame per hiccup` (*Otherwise, an interpolated frame (VFG, else OccFGv3)*): VFG with its model, the others with the reason it is not VFG's, or OccFGv3's, where there is one: `no VFG compatible GPU`, `VFG runtime not detected`, `VFG too slow`, `OccFGv3 too slow`. VFG's time is a low one of its last nine, the others' the median of their last nine on the GPU, each brought to the GPU's clock of the moment; in brackets, since it is made every few seconds and not for every picture. A driver leaves a GPU that is a third busy at a fraction of its clock, so that the same frame may read 5 ms and 20 from one moment to the next. OccFGv3's also follows the picture, having motions to choose between only where those around a point disagree: 3.8 ms on one shot at 4K and 4.1 on another. The motion it stands on, where it is measured on the pair, is on the *Motion* step; the two together decide whether one is made |
-| Frame gen | With *Frame generation*: who makes the pictures -- VFG and its model, with the one left as too slow for this GPU; OccFGv3 or EchoFG, with why it is not the one before; *RIFE, else EchoFG* or *OccFGv3 + RIFE*, and under it a line *RIFE*: what it runs on, and of the pictures to make how many it made in time --, the rate held, *every refresh* without a target or on a screen that has no mode for it, and in brackets what one picture made costs the GPU; their motion is on the *Motion* step, and EchoFG's time here is the picture alone. Under it, how many were made, and how many shown as the drawn picture nearer them, at a cut (`at cuts`) or for want of time (`too late`); and *screen*, the display mode the player asked for and was given the target's rate instead of. Where the film is on the screen against its time is *On screen*'s. On a screen no faster than the film, *nothing to make* and the two rates; `off` and why, where *NVIDIA VFG* is chosen and does not run |
+| Cadence | With *Hide the cadence hiccup at a scene change*: the picture copied out of the back buffer and measured for a scene change, every picture while a hiccup may come. Under it, *VFG*, *OccFGv3* or *EchoFG* makes `one frame per hiccup` (*Otherwise, an interpolated frame (VFG, else OccFGv3)*): VFG with its model, the others with the reason it is not VFG's, or OccFGv3's, where there is one: `no VFG compatible GPU`, `VFG runtime not detected`, `VFG too slow`, `VFG error -5`, `OccFGv3 too slow`; VFG's with how many it failed on, if any. VFG's time is a low one of its last nine, the others' the median of their last nine on the GPU, each brought to the GPU's clock of the moment; in brackets, since it is made every few seconds and not for every picture. A driver leaves a GPU that is a third busy at a fraction of its clock, so that the same frame may read 5 ms and 20 from one moment to the next. OccFGv3's also follows the picture, having motions to choose between only where those around a point disagree: 3.8 ms on one shot at 4K and 4.1 on another. The motion it stands on, where it is measured on the pair, is on the *Motion* step; the two together decide whether one is made |
+| Frame gen | With *Frame generation*: who makes the pictures -- VFG and its model, with the one left as too slow for this GPU; OccFGv3 or EchoFG, with why it is not the one before; *RIFE, else EchoFG* or *OccFGv3 + RIFE*, and under it a line *RIFE*: what it runs on, and of the pictures to make how many it made in time --, the rate held, *every refresh* without a target or on a screen that has no mode for it, and in brackets what one picture made costs the GPU; their motion is on the *Motion* step, and EchoFG's time here is the picture alone. Under it, how many were made, and how many shown as the drawn picture nearer them, at a cut (`at cuts`) or for want of time (`too late`); *VFG*, the frames it failed on and who made them, only where there are any; and *screen*, the display mode the player asked for and was given the target's rate instead of. Where the film is on the screen against its time is *On screen*'s. On a screen no faster than the film, *nothing to make* and the two rates; `off` and why, where *NVIDIA VFG* is chosen and does not run, or where the last of them was too slow (`off (EchoFG too slow)`) |
 
 Each time is the mean of the last 32 pictures, measured on the GPU with timestamps read back
 later, never waited for, and only while the statistics are shown. A step whose text does not
@@ -4845,8 +4941,9 @@ each time the swap chain would have been renewed (see *A swap chain that starts 
 flips*), for as long as the system's own tools need them to last, and `MPCVR_FLIP_HOLD=<pictures>`
 holds one back every so many pictures until it has been renewed: 24 or 25 at 23.976Hz is what the
 system does there, without the half hour it takes to come to it. `MPCVR_VFG_TEST=86` has the filter take
-the GPU for an RTX 30 (its compute capability, 8.6), which NVIDIA VFG does not run on, and
-`MPCVR_VFG_TEST=fail` has VFG's model refused as it is loaded. `MPCVR_DWM_KEEPALIVE=0`
+the GPU for an RTX 30 (its compute capability, 8.6) that NVIDIA VFG runs on all the same, `86,fail` for
+one that refuses it, and `fail` has VFG's model refused on the GPU as it is; `miss8` has it fail on one
+frame in eight, `miss1` on every one (`86,miss8`, both). `MPCVR_DWM_KEEPALIVE=0`
 leaves DWM to compose when it likes in a window (see *Why the times went astray*).
 
 With the hiccup hidden on scene changes, a picture's flags say whether it was a slip taken on a cut, a forced
@@ -4958,6 +5055,7 @@ playback_test.exe --file <film> --bykey   the tune started by Ctrl+F9 pressed wi
 playback_test.exe --file <film> --seektime N   N paused seeks over the film, exact and to the key frame, each timed
 playback_test.exe --hz 30 --fps 30 --jolt   a film at the screen's own rate, and the queue it builds
 playback_test.exe --presets     two presets saved, each recalled by its key while it plays
+playback_test.exe --statskey    Ctrl+J, which the filter takes in a player that has not got it; copied as mpc-hc64.exe, it is left alone
 playback_test.exe --rewindow    the video window made again from another thread, and whose it is
 mpchc_drive.exe <mpc-hc64.exe> <film>   a real MPC-HC taken through the options; is the pointer hidden after?
 mpchc_drive.exe --attach 40     watch a running MPC-HC: windows made or lost, pointer shown or hidden, each timed
@@ -4994,6 +5092,7 @@ playback_test.exe --chroma <png>  each chroma upsampler, the hardware one includ
 playback_test.exe --chroma <png> --ewa   libplacebo's polar kernels instead, through the Jinc (EWA) entry
 playback_test.exe --chroma <png> --size 1920x800 --upscale [--ewa]   the same enlarged to twice the size, against the 4K original too
 playback_test.exe --chroma10 <png> the same in 10 bits: P010 against Y410 (--interlaced: who converts)
+playback_test.exe --rotate <png> --size 1280x720 --offdesktop   the picture turned by 90, 180 and 270 degrees through each path, against itself (--rotate10: P010; --only N: one path; --verbose: the pictures saved)
 playback_test.exe --clean <png>   the picture coded as MPEG-2 intra blocks, deblocked by each path (--clean10: P010)
 playback_test.exe --file <film> --deblock 3 --deband 2   a real film with the artifact removal at those levels (--spp, --neural, --ongrid: SPP, Neural Deblock, Grid Deblock)
 dlssnr_harness.exe --tgrain       the grain over the cleaning: its levels, nothing where nothing was cleaned, where it falls, what it costs
